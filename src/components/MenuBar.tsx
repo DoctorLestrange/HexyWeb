@@ -1,13 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Moon, Sun } from 'lucide-react';
+import { Check, ChevronDown, Moon, Sun } from 'lucide-react';
 import type { AppTheme } from '../utils/preferences';
+import type { InputMode } from '../utils/textMode';
 
 interface MenuBarProps {
   theme: AppTheme;
+  inputMode: InputMode;
   isHashing: boolean;
+  isModalOpen: boolean;
   canSaveHash: boolean;
   shortcutLabel: string;
   onToggleTheme: () => void;
+  onToggleInputMode: () => void;
   onOpenFile: () => void;
   onSaveHash: () => void;
   onClearAll: () => void;
@@ -21,13 +25,18 @@ type ActiveMenuId = 'file' | 'edit' | 'help';
 type MenuId = ActiveMenuId | null;
 
 const MENU_ORDER: readonly ActiveMenuId[] = ['file', 'edit', 'help'];
+const ENABLED_MENU_ITEM_SELECTOR =
+  '[role="menuitem"]:not([disabled]), [role="menuitemcheckbox"]:not([disabled])';
 
 export function MenuBar({
   theme,
+  inputMode,
   isHashing,
+  isModalOpen,
   canSaveHash,
   shortcutLabel,
   onToggleTheme,
+  onToggleInputMode,
   onOpenFile,
   onSaveHash,
   onClearAll,
@@ -48,13 +57,21 @@ export function MenuBar({
   const focusFirstOnOpenRef = useRef(false);
 
   useEffect(() => {
+    if (isModalOpen) {
+      setOpenMenu(null);
+    }
+  }, [isModalOpen]);
+
+  const activeMenu: MenuId = isModalOpen ? null : openMenu;
+
+  useEffect(() => {
     if (!openMenu) return;
 
     if (focusFirstOnOpenRef.current) {
       focusFirstOnOpenRef.current = false;
       requestAnimationFrame(() => {
         const firstEnabled = menuPanelRef.current?.querySelector<HTMLButtonElement>(
-          '[role="menuitem"]:not([disabled])'
+          ENABLED_MENU_ITEM_SELECTOR
         );
         firstEnabled?.focus();
       });
@@ -73,12 +90,17 @@ export function MenuBar({
         triggerRefs.current[closing]?.focus();
       }
     };
+    const handleBlur = () => {
+      setOpenMenu(null);
+    };
 
     document.addEventListener('mousedown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('blur', handleBlur);
     return () => {
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('blur', handleBlur);
     };
   }, [openMenu]);
 
@@ -114,8 +136,7 @@ export function MenuBar({
 
   const handleMenuKeyDown = (menuId: ActiveMenuId, e: React.KeyboardEvent<HTMLDivElement>) => {
     const items = Array.from(
-      menuPanelRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])') ??
-        []
+      menuPanelRef.current?.querySelectorAll<HTMLButtonElement>(ENABLED_MENU_ITEM_SELECTOR) ?? []
     );
     if (items.length === 0) return;
 
@@ -187,11 +208,11 @@ export function MenuBar({
               }}
               type="button"
               aria-haspopup="menu"
-              aria-expanded={openMenu === 'file'}
+              aria-expanded={activeMenu === 'file'}
               onClick={() => setOpenMenu((cur) => (cur === 'file' ? null : 'file'))}
               onKeyDown={(e) => handleTriggerKeyDown('file', e)}
               className={`inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                openMenu === 'file'
+                activeMenu === 'file'
                   ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
@@ -200,7 +221,7 @@ export function MenuBar({
               <ChevronDown className="h-3.5 w-3.5 opacity-60" aria-hidden="true" />
             </button>
 
-            {openMenu === 'file' && (
+            {activeMenu === 'file' && (
               <div
                 ref={menuPanelRef}
                 role="menu"
@@ -215,7 +236,7 @@ export function MenuBar({
                   onClick={() => runAction(onOpenFile)}
                   className="flex w-full items-center justify-between px-3.5 py-2 text-sm text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:bg-[var(--bg-hover)] focus-visible:outline-none disabled:opacity-45 disabled:pointer-events-none transition-colors text-left"
                 >
-                  <span>Open...</span>
+                  <span>{inputMode === 'text' ? 'Load Text File...' : 'Open...'}</span>
                   <span className="font-mono text-xs text-[var(--text-muted)]">
                     {shortcutLabel}+O
                   </span>
@@ -253,11 +274,11 @@ export function MenuBar({
               }}
               type="button"
               aria-haspopup="menu"
-              aria-expanded={openMenu === 'edit'}
+              aria-expanded={activeMenu === 'edit'}
               onClick={() => setOpenMenu((cur) => (cur === 'edit' ? null : 'edit'))}
               onKeyDown={(e) => handleTriggerKeyDown('edit', e)}
               className={`inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                openMenu === 'edit'
+                activeMenu === 'edit'
                   ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
@@ -266,7 +287,7 @@ export function MenuBar({
               <ChevronDown className="h-3.5 w-3.5 opacity-60" aria-hidden="true" />
             </button>
 
-            {openMenu === 'edit' && (
+            {activeMenu === 'edit' && (
               <div
                 ref={menuPanelRef}
                 role="menu"
@@ -274,6 +295,20 @@ export function MenuBar({
                 onKeyDown={(e) => handleMenuKeyDown('edit', e)}
                 className="absolute left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0 mt-1.5 w-56 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 shadow-[var(--shadow-popover)] z-40"
               >
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={inputMode === 'text'}
+                  disabled={isHashing}
+                  onClick={() => runAction(onToggleInputMode)}
+                  className="flex w-full items-center justify-between px-3.5 py-2 text-sm text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:bg-[var(--bg-hover)] focus-visible:outline-none disabled:opacity-45 disabled:pointer-events-none transition-colors text-left"
+                >
+                  <span>Text Mode</span>
+                  {inputMode === 'text' && (
+                    <Check className="h-4 w-4 text-[var(--accent)] shrink-0" aria-hidden="true" />
+                  )}
+                </button>
+                <div className="my-1.5 border-t border-[var(--border-subtle)]" />
                 <button
                   type="button"
                   role="menuitem"
@@ -308,11 +343,11 @@ export function MenuBar({
               }}
               type="button"
               aria-haspopup="menu"
-              aria-expanded={openMenu === 'help'}
+              aria-expanded={activeMenu === 'help'}
               onClick={() => setOpenMenu((cur) => (cur === 'help' ? null : 'help'))}
               onKeyDown={(e) => handleTriggerKeyDown('help', e)}
               className={`inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                openMenu === 'help'
+                activeMenu === 'help'
                   ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
@@ -321,7 +356,7 @@ export function MenuBar({
               <ChevronDown className="h-3.5 w-3.5 opacity-60" aria-hidden="true" />
             </button>
 
-            {openMenu === 'help' && (
+            {activeMenu === 'help' && (
               <div
                 ref={menuPanelRef}
                 role="menu"

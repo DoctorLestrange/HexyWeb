@@ -88,7 +88,7 @@ export function AboutModal({ open, onClose }: AboutModalProps) {
         </div>
 
         <p className="text-sm text-[var(--text-secondary)] max-w-sm leading-relaxed">
-          Lightweight, privacy-first file hashing and integrity verification utility. All
+          Lightweight, privacy-first file and text hashing and integrity verification utility. All
           cryptographic calculations run locally inside your browser — zero data leaves your device.
         </p>
 

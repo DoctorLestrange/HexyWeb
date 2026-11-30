@@ -39,16 +39,26 @@ export type ClipboardReadResult =
   | { status: 'empty' }
   | { status: 'blocked' };
 
-export async function readTextFromClipboard(): Promise<ClipboardReadResult> {
+export async function readTextFromClipboard(options?: {
+  trim?: boolean;
+}): Promise<ClipboardReadResult> {
+  const shouldTrim = options?.trim ?? true;
   try {
     if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
       return { status: 'blocked' };
     }
     const text = await navigator.clipboard.readText();
-    if (!text || text.trim().length === 0) {
+    if (shouldTrim) {
+      const trimmed = text.trim();
+      if (trimmed.length === 0) {
+        return { status: 'empty' };
+      }
+      return { status: 'ok', text: trimmed };
+    }
+    if (text.length === 0) {
       return { status: 'empty' };
     }
-    return { status: 'ok', text: text.trim() };
+    return { status: 'ok', text };
   } catch {
     return { status: 'blocked' };
   }

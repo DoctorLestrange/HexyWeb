@@ -4,7 +4,7 @@ import type { HashAlgorithm } from '../utils/hashUtils';
 export interface HashWorkerStartMessage {
   type: 'start';
   jobId: number;
-  file: File;
+  file: Blob;
   algorithms: HashAlgorithm[];
   expectedHex: string | null;
 }

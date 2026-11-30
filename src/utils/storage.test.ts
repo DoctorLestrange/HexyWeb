@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
+  APP_VERSION,
   DEFAULT_PREFERENCES,
   loadPreferences,
   resetPreferences,
@@ -8,6 +10,14 @@ import {
   type StorageLike,
 } from './preferences';
 import { AppLogger } from './logger';
+
+test('APP_VERSION matches package.json version', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
+    version: string;
+  };
+  assert.equal(APP_VERSION, pkg.version);
+  assert.equal(APP_VERSION, '0.2.0');
+});
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -74,6 +84,7 @@ test('AppLogger writes formatted entries, respects enabled flag, rotates, and cl
   logger.clear();
   assert.equal(logger.readAll(), '');
   assert.equal(logger.entryCount(), 0);
+  assert.equal(storage.getItem('hexy.activity.log'), null);
 });
 
 test('AppLogger recovers from QuotaExceededError by trimming older entries and retaining the new line', () => {

@@ -2,22 +2,22 @@
   <img src="public/icon.png" alt="Hexy Logo" width="84" height="84" />
   <h1>Hexy</h1>
   <p><strong>A fast, lightweight, privacy-first web utility for file hashing and integrity verification.</strong></p>
-  <p style="text-align: center;">
+
+  <p>
     <a href="https://doctorlestrange.github.io/HexyWeb/">
       <img src="https://img.shields.io/badge/Live%20App-GitHub%20Pages-2589f5?style=flat-square&logo=githubpages&logoColor=white" alt="Live App on GitHub Pages" />
-    </a> &nbsp;
+    </a>
     <a href="https://github.com/DoctorLestrange/HexyWeb/actions/workflows/ci.yml">
-      <img src="https://github.com/DoctorLestrange/HexyWeb/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI Status" />
-    </a> &nbsp;
+      <img src="https://img.shields.io/github/actions/workflow/status/DoctorLestrange/HexyWeb/ci.yml?branch=main&label=CI&style=flat-square" alt="CI Status" />
+    </a>
     <a href="https://github.com/DoctorLestrange/HexyWeb/actions/workflows/deploy-pages.yml">
-      <img src="https://github.com/DoctorLestrange/HexyWeb/actions/workflows/deploy-pages.yml/badge.svg?branch=main" alt="Deploy to GitHub Pages Status" />
-    </a> &nbsp;
+      <img src="https://img.shields.io/github/actions/workflow/status/DoctorLestrange/HexyWeb/deploy-pages.yml?branch=main&label=Deploy%20Pages&style=flat-square" alt="Deploy to GitHub Pages Status" />
+    </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/License-MIT-15803d?style=flat-square" alt="MIT License" />
-    </a> &nbsp;
+    </a>
     <img src="https://img.shields.io/badge/Privacy-100%25%20Client--Side-46464f?style=flat-square" alt="100% Client-Side Privacy" />
   </p>
-
 
   <p>
     <strong><a href="https://doctorlestrange.github.io/HexyWeb/">Launch Hexy Web App →</a></strong>
@@ -48,6 +48,7 @@ Every computation runs **100% locally** using streaming 512 KB file slices insid
 - **Auto-Detect Mode** — Uncheck **Select Hash Algorithm** and enter an expected hash to automatically test every supported algorithm matching that digest length.
 - **Flexible Hash Parsing** — Accepts lowercase or uppercase hex, space-separated hex, `0x`-prefixed hex, colon-separated byte hex (`AA:BB:...`), invisible BOM/zero-width cleanup, and standard or URL-safe Base64 (both raw digest bytes and Base64-encoded ASCII hex).
 - **Non-Blocking Streaming & Instant Cancellation** — Reads files in bounded 512 KB slices inside a Web Worker with live percentage progress and instant cancellation, even on multi-gigabyte files.
+- **Text Mode** — Toggle **Edit → Text Mode** to type, paste, or load a UTF-8 text file and calculate or verify the digest of bare text directly (including empty strings, with automatic binary/size guards and line-ending notices).
 - **Privacy-First Local Storage** — Preferences (default theme, default algorithm, uppercase output, verification popups, activity logging) and persistent rotating logs stay strictly in browser `localStorage`.
 - **Two Crafted Themes** — Switch effortlessly between **Dark Graphite** and **Light Off-White** from either the header or workspace controls.
 - **Desktop-Class Ergonomics** — Full-window drag-and-drop, **File / Edit / Help** menu bar with arrow-key navigation, clipboard **Paste** / **Copy**, one-click hash export, and familiar keyboard shortcuts.
@@ -87,11 +88,12 @@ Hexy automatically normalizes and validates expected hashes in any of the follow
 
 | Windows / Linux | macOS | Action |
 | :--- | :--- | :--- |
-| `Ctrl+O` | `Cmd+O` | Open file picker |
+| `Ctrl+O` | `Cmd+O` | Open file / Load text file |
 | `Ctrl+S` | `Cmd+S` | Save calculated hash to file |
 | `Ctrl+,` | `Cmd+,` | Open Preferences |
 | `Ctrl+L` | `Cmd+L` | View persistent activity logs |
 | `Enter` | `Enter` | Calculate & Verify Hash |
+| `Ctrl+Enter` | `Cmd+Enter` | Calculate & Verify Hash (works inside Text Mode editor) |
 | `F1` | `F1` | Open How to Use guide |
 | `Esc` | `Esc` | Close active dialog or menu |
 
@@ -185,6 +187,7 @@ HexyWeb/
 
 ---
 
-## License
+## Developer & License
 
+Developed by **DoctorLestrange**.  
 Licensed under the **MIT License** — see [LICENSE](LICENSE) for full details.

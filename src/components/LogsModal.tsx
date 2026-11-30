@@ -130,12 +130,18 @@ export function LogsModal({
     >
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span>Stored locally in this browser</span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">
               {entryCount} {entryCount === 1 ? 'entry' : 'entries'}
             </span>
+            {!logger.isEnabled() && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-[var(--warning)]">Logging disabled in Preferences</span>
+              </>
+            )}
           </div>
           {statusFeedback && (
             <span className="text-[var(--accent)] font-medium">{statusFeedback}</span>

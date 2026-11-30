@@ -84,7 +84,7 @@ export class AppLogger {
   }
 
   hashSaved(outputFileName: string): void {
-    this.log('SAVED', `output="${outputFileName}"`);
+    this.log('SAVED', `output="${this.safeName(outputFileName)}"`);
   }
 
   error(context: string, err?: unknown): void {
@@ -155,7 +155,7 @@ export class AppLogger {
       return;
     }
     try {
-      this.storage.setItem(LOG_STORAGE_KEY, '');
+      this.storage.removeItem(LOG_STORAGE_KEY);
     } catch {
       // Ignore
     }

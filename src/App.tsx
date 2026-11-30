@@ -38,6 +38,14 @@ import {
 } from './utils/preferences';
 import { AppLogger } from './utils/logger';
 import { copyTextToClipboard, readTextFromClipboard, saveTextToFile } from './utils/browserIO';
+import {
+  MAX_TEXT_FILE_BYTES,
+  decodeTextFileBytes,
+  encodeTextToUtf8Bytes,
+  measureUtf8Text,
+  normalizeLineEndings,
+  type InputMode,
+} from './utils/textMode';
 import type { HashWorkerInbound, HashWorkerOutbound } from './workers/hash.worker';
 import { MenuBar } from './components/MenuBar';
 import { PreferencesModal } from './components/PreferencesModal';
@@ -57,7 +65,10 @@ export function App() {
     loggerRef.current = new AppLogger(preferences.loggingEnabled);
   }
 
+  const [inputMode, setInputMode] = useState<InputMode>('file');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [textInput, setTextInput] = useState('');
+  const [loadedTextFileName, setLoadedTextFileName] = useState<string | null>(null);
   const [expectedHashInput, setExpectedHashInput] = useState('');
   const [selectAlgoEnabled, setSelectAlgoEnabled] = useState(true);
   const [selectedAlgorithm, setSelectedAlgorithm] = useState<HashAlgorithm>(
@@ -75,7 +86,9 @@ export function App() {
 
   const [isDragOver, setIsDragOver] = useState(false);
   const [copiedBriefly, setCopiedBriefly] = useState(false);
+  const [savedFeedback, setSavedFeedback] = useState<string | null>(null);
   const [inlineHint, setInlineHint] = useState<string | null>(null);
+  const [textInlineHint, setTextInlineHint] = useState<string | null>(null);
 
   // Modals
   const [prefsOpen, setPrefsOpen] = useState(false);
@@ -87,15 +100,22 @@ export function App() {
   // Refs for worker, preferences, timers & DOM controls
   const preferencesRef = useRef(preferences);
   preferencesRef.current = preferences;
+  const inputModeRef = useRef<InputMode>(inputMode);
+  inputModeRef.current = inputMode;
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textInputRef = useRef<HTMLTextAreaElement>(null);
   const expectedHashRef = useRef<HTMLInputElement>(null);
   const workerRef = useRef<Worker | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeJobIdRef = useRef(0);
+  const textLoadIdRef = useRef(0);
   const silentCancelRef = useRef(false);
   const dragDepthRef = useRef(0);
   const activeRunMetaRef = useRef<{
-    fileName: string;
+    sourceType: InputMode;
+    logLabel: string;
+    saveBaseName: string | null;
     algorithms: HashAlgorithm[];
     expectedHex: string | null;
     fromBase64: boolean;
@@ -135,12 +155,35 @@ export function App() {
         clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = null;
       }
+      if (savedTimerRef.current) {
+        clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Reset drag overlay cleanly if the user cancels a drag outside the window
+  useEffect(() => {
+    const clearDragState = () => {
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+    };
+    window.addEventListener('dragend', clearDragState);
+    window.addEventListener('blur', clearDragState);
+    return () => {
+      window.removeEventListener('dragend', clearDragState);
+      window.removeEventListener('blur', clearDragState);
     };
   }, []);
 
   const displayedCalculatedHash = useMemo(
     () => formatHashForDisplay(rawCalculatedHash, preferences.uppercaseOutput),
     [rawCalculatedHash, preferences.uppercaseOutput]
+  );
+
+  const textStats = useMemo(
+    () => (inputMode === 'text' ? measureUtf8Text(textInput) : { chars: 0, bytes: 0 }),
+    [inputMode, textInput]
   );
 
   // Quiet live parser preview for Expected Hash (purely informational unboxed helper text)
@@ -176,7 +219,7 @@ export function App() {
       const hexCandidate =
         stripped.startsWith('0x') || stripped.startsWith('0X')
           ? stripped.slice(2)
-          : stripped.includes(':')
+          : /^(?:[0-9a-fA-F]{2}:)+[0-9a-fA-F]{2}$/.test(stripped)
             ? stripped.replace(/:/g, '')
             : stripped;
       if (hexCandidate.length > 0 && isHex(hexCandidate)) {
@@ -203,8 +246,14 @@ export function App() {
       clearTimeout(copiedTimerRef.current);
       copiedTimerRef.current = null;
     }
+    if (savedTimerRef.current) {
+      clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = null;
+    }
     setCopiedBriefly(false);
+    setSavedFeedback(null);
     setInlineHint(null);
+    setTextInlineHint(null);
   }, []);
 
   const terminateWorker = useCallback(() => {
@@ -214,6 +263,13 @@ export function App() {
     }
   }, []);
 
+  const handleToggleInputMode = useCallback(() => {
+    if (isHashing) return;
+    textLoadIdRef.current += 1;
+    setInputMode((prev) => (prev === 'file' ? 'text' : 'file'));
+    resetResultDisplay();
+  }, [isHashing, resetResultDisplay]);
+
   const handleFileChosen = useCallback(
     (file: File | null) => {
       if (isHashing) return;
@@ -222,6 +278,85 @@ export function App() {
     },
     [isHashing, resetResultDisplay]
   );
+
+  const handleLoadTextFile = useCallback(
+    async (file: File) => {
+      if (isHashing) return;
+
+      // Guard file size before buffering into memory so huge files never freeze or OOM the tab
+      if (file.size > MAX_TEXT_FILE_BYTES) {
+        const errMsg =
+          `"${file.name}" is too large for Text Mode (${formatFileSize(file.size)}; limit is ${formatFileSize(MAX_TEXT_FILE_BYTES)}). ` +
+          'Switch to File Mode via Edit → Text Mode to hash large files.';
+        loggerRef.current?.error('Text file load rejected', new Error(errMsg));
+        setNotice({
+          variant: 'error',
+          title: 'File Too Large for Text Mode',
+          message: errMsg,
+        });
+        return;
+      }
+
+      const loadId = textLoadIdRef.current + 1;
+      textLoadIdRef.current = loadId;
+
+      try {
+        const buffer = await file.arrayBuffer();
+        if (loadId !== textLoadIdRef.current || inputModeRef.current !== 'text') {
+          return;
+        }
+        const decoded = decodeTextFileBytes(new Uint8Array(buffer), file.name);
+        setTextInput(decoded.text);
+        setLoadedTextFileName(file.name);
+        resetResultDisplay();
+
+        const notices: string[] = [];
+        if (decoded.strippedBom) notices.push('UTF-8 BOM removed');
+        if (decoded.normalizedLineEndings) notices.push('CRLF line endings normalized to LF');
+        if (notices.length > 0) {
+          setTextInlineHint(`Loaded "${file.name}" (${notices.join('; ')}).`);
+        }
+      } catch (err) {
+        if (loadId !== textLoadIdRef.current) return;
+        const errMsg =
+          err instanceof Error && err.message
+            ? err.message
+            : `Could not read "${file.name}" as UTF-8 text.`;
+        loggerRef.current?.error('Text file load failed', err);
+        setNotice({
+          variant: 'error',
+          title: 'Cannot Load Text File',
+          message: errMsg,
+        });
+      }
+    },
+    [isHashing, resetResultDisplay]
+  );
+
+  const handlePasteTextInput = useCallback(async () => {
+    if (isHashing) return;
+    setTextInlineHint(null);
+    // Preserve exact leading/trailing spaces and newlines in Text Mode so hashes match Ctrl+V identically
+    const result = await readTextFromClipboard({ trim: false });
+    if (result.status === 'ok') {
+      const { text, normalizedLineEndings } = normalizeLineEndings(result.text);
+      setTextInput(text);
+      setLoadedTextFileName(null);
+      resetResultDisplay();
+      if (normalizedLineEndings) {
+        setTextInlineHint('Pasted text (CRLF line endings normalized to LF).');
+      }
+      return;
+    }
+    if (result.status === 'empty') {
+      setTextInlineHint('Clipboard is empty.');
+      return;
+    }
+    textInputRef.current?.focus();
+    setTextInlineHint(
+      `Browser blocked direct clipboard read — press ${shortcutLabel}+V in the Text field.`
+    );
+  }, [isHashing, resetResultDisplay, shortcutLabel]);
 
   const openFilePicker = useCallback(() => {
     if (isHashing) return;
@@ -250,26 +385,26 @@ export function App() {
       savePreferences(next);
       loggerRef.current?.setEnabled(next.loggingEnabled);
 
-      // Mirror Java Hexy: if idle and no file/hash active, update active algorithm to new default
-      if (!isHashing && !rawCalculatedHash && !selectedFile) {
+      // Mirror Java Hexy: if idle and no active input/hash, update active algorithm to new default
+      const hasInput = inputMode === 'file' ? Boolean(selectedFile) : textInput.length > 0;
+      if (!isHashing && !rawCalculatedHash && !hasInput) {
         setSelectedAlgorithm(next.defaultAlgorithm);
       }
     },
-    [isHashing, rawCalculatedHash, selectedFile]
+    [inputMode, isHashing, rawCalculatedHash, selectedFile, textInput]
   );
 
   const handlePasteExpectedHash = useCallback(async () => {
     if (isHashing) return;
     setInlineHint(null);
-    const result = await readTextFromClipboard();
+    const result = await readTextFromClipboard({ trim: true });
     if (result.status === 'ok') {
       setExpectedHashInput(result.text);
       resetResultDisplay();
       return;
     }
     if (result.status === 'empty') {
-      setProgressLabel('Clipboard has no text');
-      setProgressTone('idle');
+      setInlineHint('Clipboard is empty.');
       return;
     }
     // Browser / iframe blocked navigator.clipboard.readText()
@@ -291,9 +426,6 @@ export function App() {
         setCopiedBriefly(false);
         copiedTimerRef.current = null;
       }, 1800);
-      if (!isHashing) {
-        setProgressLabel('Copied hash to clipboard');
-      }
     } else {
       loggerRef.current?.error('Copy to clipboard failed', 'Clipboard access denied');
       setNotice({
@@ -302,7 +434,7 @@ export function App() {
         message: 'Could not copy hash to clipboard. Select the hash text and copy manually.',
       });
     }
-  }, [displayedCalculatedHash, isHashing]);
+  }, [displayedCalculatedHash]);
 
   const handleSaveHashToFile = useCallback(async () => {
     if (!displayedCalculatedHash) {
@@ -318,9 +450,14 @@ export function App() {
       const savedName = await saveTextToFile(suggested, `${displayedCalculatedHash}\n`);
       if (savedName) {
         loggerRef.current?.hashSaved(savedName);
-        if (!isHashing) {
-          setProgressLabel(`Saved hash to ${savedName}`);
+        setSavedFeedback(`Saved hash to ${savedName}`);
+        if (savedTimerRef.current) {
+          clearTimeout(savedTimerRef.current);
         }
+        savedTimerRef.current = setTimeout(() => {
+          setSavedFeedback(null);
+          savedTimerRef.current = null;
+        }, 2600);
       }
     } catch (err) {
       loggerRef.current?.error('Save hash failed', err);
@@ -330,7 +467,7 @@ export function App() {
         message: err instanceof Error ? err.message : 'Failed to save hash to file.',
       });
     }
-  }, [displayedCalculatedHash, isHashing, lastCalculatedAlgo, lastCalculatedFileName]);
+  }, [displayedCalculatedHash, lastCalculatedAlgo, lastCalculatedFileName]);
 
   const handleJobEvent = useCallback(
     (msg: HashWorkerOutbound, fallbackAlgo: HashAlgorithm) => {
@@ -358,7 +495,7 @@ export function App() {
         setLastCalculatedFileName(null);
         setLastCalculatedAlgo(null);
         if (meta) {
-          loggerRef.current?.cancelled(meta.fileName);
+          loggerRef.current?.cancelled(meta.logLabel);
         }
         if (!silentCancelRef.current) {
           setNotice({
@@ -378,7 +515,7 @@ export function App() {
         setLastCalculatedFileName(null);
         setLastCalculatedAlgo(null);
         loggerRef.current?.error(
-          `Hashing failed for ${meta?.fileName ?? 'file'}`,
+          `Hashing failed for ${meta?.logLabel ?? 'input'}`,
           new Error(msg.message)
         );
         setNotice({
@@ -393,7 +530,7 @@ export function App() {
         const latestPrefs = preferencesRef.current;
         setProgressPercent(100);
         setRawCalculatedHash(msg.displayHash);
-        setLastCalculatedFileName(meta?.fileName ?? null);
+        setLastCalculatedFileName(meta?.saveBaseName ?? null);
         const resolvedAlgo = msg.matched ? msg.matchedAlgo : msg.lastAlgo;
         setLastCalculatedAlgo(resolvedAlgo);
 
@@ -405,7 +542,7 @@ export function App() {
             setProgressLabel(`Match (${msg.matchedAlgo})`);
             setProgressTone('match');
             loggerRef.current?.verificationSucceeded(
-              meta.fileName,
+              meta.logLabel,
               msg.matchedAlgo,
               formattedHash
             );
@@ -421,7 +558,7 @@ export function App() {
             setProgressTone('mismatch');
             const testedList = meta.algorithms.join(', ');
             loggerRef.current?.verificationFailed(
-              meta.fileName,
+              meta.logLabel,
               testedList,
               formatHashForDisplay(meta.expectedHex, latestPrefs.uppercaseOutput),
               formattedHash
@@ -431,10 +568,14 @@ export function App() {
                 meta.algorithms.length > 1
                   ? `any of the matching algorithms (${testedList})`
                   : `the calculated ${msg.lastAlgo} hash`;
+              const mismatchTail =
+                meta.sourceType === 'text'
+                  ? 'The text does not match the expected hash.'
+                  : 'The file may be corrupted or modified.';
               setNotice({
                 variant: 'warning',
                 title: 'Verification Failed',
-                message: `Your entered hash${formatNote} did not match ${tested}. The file may be corrupted or modified.`,
+                message: `Your entered hash${formatNote} did not match ${tested}. ${mismatchTail}`,
               });
             }
           }
@@ -442,7 +583,7 @@ export function App() {
           const doneAlgo = msg.lastAlgo ?? fallbackAlgo;
           setProgressLabel(`Done (${doneAlgo})`);
           setProgressTone('done');
-          loggerRef.current?.hashCalculated(meta?.fileName ?? 'file', doneAlgo, formattedHash);
+          loggerRef.current?.hashCalculated(meta?.logLabel ?? 'input', doneAlgo, formattedHash);
         }
       }
     },
@@ -452,7 +593,7 @@ export function App() {
   const runMainThreadFallback = useCallback(
     async (
       jobId: number,
-      file: File,
+      targetBlob: Blob,
       algorithms: HashAlgorithm[],
       expectedHex: string | null,
       fallbackAlgo: HashAlgorithm
@@ -477,13 +618,13 @@ export function App() {
               algorithm: algo,
               percent: 0,
               bytesRead: 0,
-              totalBytes: file.size,
+              totalBytes: targetBlob.size,
             },
             fallbackAlgo
           );
 
           const hashResult = await engine.calculateBlobHash(
-            file,
+            targetBlob,
             algo,
             isCancelled,
             (bytesRead, totalBytes, percent) => {
@@ -562,10 +703,27 @@ export function App() {
   const handleCalculateAndVerify = useCallback(() => {
     if (isHashing) return;
     setInlineHint(null);
+    setTextInlineHint(null);
 
     try {
-      if (!selectedFile) {
-        throw new Error('Please select a file or drag and drop a file to hash.');
+      let targetBlob: Blob;
+      let logLabel: string;
+      let saveBaseName: string | null;
+
+      if (inputMode === 'file') {
+        if (!selectedFile) {
+          throw new Error('Please select a file or drag and drop a file to hash.');
+        }
+        targetBlob = selectedFile;
+        logLabel = selectedFile.name;
+        saveBaseName = selectedFile.name;
+      } else {
+        const utf8Bytes = encodeTextToUtf8Bytes(textInput);
+        targetBlob = new Blob([utf8Bytes]);
+        logLabel = loadedTextFileName
+          ? `${loadedTextFileName} (text)`
+          : `Text input (${formatFileSize(utf8Bytes.byteLength)} UTF-8)`;
+        saveBaseName = loadedTextFileName ?? 'text';
       }
 
       const parsedExpected = parseExpectedHash(expectedHashInput);
@@ -607,10 +765,11 @@ export function App() {
       const expectedHex = parsedExpected ? parsedExpected.hexHash : null;
       const fromBase64 = Boolean(parsedExpected?.fromBase64);
       const currentAlgo = selectedAlgorithm;
-      const targetFile = selectedFile;
 
       activeRunMetaRef.current = {
-        fileName: targetFile.name,
+        sourceType: inputMode,
+        logLabel,
+        saveBaseName,
         algorithms,
         expectedHex,
         fromBase64,
@@ -625,7 +784,7 @@ export function App() {
       setProgressLabel(fromBase64 ? 'Base64 decoded -> 0%' : '0%');
 
       if (typeof Worker === 'undefined') {
-        void runMainThreadFallback(jobId, targetFile, algorithms, expectedHex, currentAlgo);
+        void runMainThreadFallback(jobId, targetBlob, algorithms, expectedHex, currentAlgo);
         return;
       }
 
@@ -635,7 +794,7 @@ export function App() {
           type: 'module',
         });
       } catch {
-        void runMainThreadFallback(jobId, targetFile, algorithms, expectedHex, currentAlgo);
+        void runMainThreadFallback(jobId, targetBlob, algorithms, expectedHex, currentAlgo);
         return;
       }
 
@@ -653,7 +812,7 @@ export function App() {
         if (!workerStarted) {
           // Module worker blocked or failed to initialize (e.g., strict CSP/older browser) -> fall back transparently
           err.preventDefault?.();
-          void runMainThreadFallback(jobId, targetFile, algorithms, expectedHex, currentAlgo);
+          void runMainThreadFallback(jobId, targetBlob, algorithms, expectedHex, currentAlgo);
           return;
         }
         const message = err.message || 'Hashing worker encountered an error.';
@@ -663,7 +822,7 @@ export function App() {
       const startPayload: HashWorkerInbound = {
         type: 'start',
         jobId,
-        file: targetFile,
+        file: targetBlob,
         algorithms,
         expectedHex,
       };
@@ -679,12 +838,15 @@ export function App() {
   }, [
     expectedHashInput,
     handleJobEvent,
+    inputMode,
     isHashing,
+    loadedTextFileName,
     runMainThreadFallback,
     selectAlgoEnabled,
     selectedAlgorithm,
     selectedFile,
     terminateWorker,
+    textInput,
   ]);
 
   const handleCancel = useCallback(() => {
@@ -707,7 +869,7 @@ export function App() {
     setLastCalculatedAlgo(null);
     const meta = activeRunMetaRef.current;
     if (meta && jobId > 0) {
-      loggerRef.current?.cancelled(meta.fileName);
+      loggerRef.current?.cancelled(meta.logLabel);
     }
     setNotice({
       variant: 'info',
@@ -717,16 +879,19 @@ export function App() {
   }, [isHashing, resetResultDisplay, terminateWorker]);
 
   const handleClearAll = useCallback(() => {
+    textLoadIdRef.current += 1;
     if (isHashing) {
       silentCancelRef.current = true;
       activeJobIdRef.current += 1;
       terminateWorker();
       setIsHashing(false);
       if (activeRunMetaRef.current) {
-        loggerRef.current?.cancelled(activeRunMetaRef.current.fileName);
+        loggerRef.current?.cancelled(activeRunMetaRef.current.logLabel);
       }
     }
     setSelectedFile(null);
+    setTextInput('');
+    setLoadedTextFileName(null);
     setExpectedHashInput('');
     setSelectAlgoEnabled(true);
     setSelectedAlgorithm(preferences.defaultAlgorithm);
@@ -742,7 +907,7 @@ export function App() {
 
       if (e.key === 'F1') {
         e.preventDefault();
-        setHelpOpen(true);
+        if (!anyModalOpen) setHelpOpen(true);
         return;
       }
 
@@ -762,17 +927,24 @@ export function App() {
         }
         if (e.key === ',') {
           e.preventDefault();
-          setPrefsOpen(true);
+          if (!anyModalOpen) setPrefsOpen(true);
           return;
         }
         if (lower === 'l') {
           e.preventDefault();
-          setLogsOpen(true);
+          if (!anyModalOpen) setLogsOpen(true);
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (!anyModalOpen && !isHashing) {
+            handleCalculateAndVerify();
+          }
           return;
         }
       }
 
-      if (e.key === 'Enter' && !anyModalOpen && !isHashing) {
+      if (e.key === 'Enter' && !mod && !anyModalOpen && !isHashing) {
         const target = e.target as HTMLElement | null;
         const tag = target?.tagName;
         const role = target?.getAttribute?.('role');
@@ -783,6 +955,7 @@ export function App() {
           tag !== 'TEXTAREA' &&
           tag !== 'SELECT' &&
           role !== 'menuitem' &&
+          role !== 'menuitemcheckbox' &&
           !target?.isContentEditable
         ) {
           e.preventDefault();
@@ -803,18 +976,21 @@ export function App() {
     openFilePicker,
   ]);
 
-  // Window-wide Drag and Drop support (mirrors Java DropTarget on contentPane)
+  const hasFileTransfer = (dataTransfer: DataTransfer | null): boolean =>
+    Boolean(dataTransfer && Array.from(dataTransfer.types ?? []).includes('Files'));
+
+  // Window-wide Drag and Drop support for files only (never interferes with native text drag-and-drop)
   const handleDragEnter = (e: React.DragEvent) => {
+    if (!hasFileTransfer(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
     if (isHashing || anyModalOpen) return;
-    if (e.dataTransfer.types.includes('Files')) {
-      dragDepthRef.current += 1;
-      setIsDragOver(true);
-    }
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
   };
 
   const handleDragOver = (e: React.DragEvent) => {
+    if (!hasFileTransfer(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
     if (isHashing || anyModalOpen) {
@@ -825,6 +1001,7 @@ export function App() {
   };
 
   const handleDragLeave = (e: React.DragEvent) => {
+    if (!hasFileTransfer(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
@@ -834,6 +1011,7 @@ export function App() {
   };
 
   const handleDrop = (e: React.DragEvent) => {
+    if (!hasFileTransfer(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
     dragDepthRef.current = 0;
@@ -860,11 +1038,18 @@ export function App() {
     const files = e.dataTransfer.files;
     const file = files?.[0];
     if (file) {
-      handleFileChosen(file);
-      if (files.length > 1) {
-        setInlineHint(
-          `Multiple files dropped — loaded "${file.name}" (Hexy hashes one file at a time).`
-        );
+      if (inputMode === 'text') {
+        void handleLoadTextFile(file);
+        if (files.length > 1) {
+          setTextInlineHint(`Multiple files dropped — loading "${file.name}" as text.`);
+        }
+      } else {
+        handleFileChosen(file);
+        if (files.length > 1) {
+          setInlineHint(
+            `Multiple files dropped — loaded "${file.name}" (Hexy hashes one file at a time).`
+          );
+        }
       }
     }
   };
@@ -906,12 +1091,16 @@ export function App() {
       <input
         ref={fileInputRef}
         type="file"
-        aria-label="Select file to hash"
+        aria-label={inputMode === 'text' ? 'Load text file' : 'Select file to hash'}
         className="sr-only"
         onChange={(e) => {
           const file = e.target.files?.[0] ?? null;
           if (file) {
-            handleFileChosen(file);
+            if (inputMode === 'text') {
+              void handleLoadTextFile(file);
+            } else {
+              handleFileChosen(file);
+            }
           }
         }}
       />
@@ -919,10 +1108,13 @@ export function App() {
       {/* Top Navigation & Menu Bar */}
       <MenuBar
         theme={preferences.theme}
+        inputMode={inputMode}
         isHashing={isHashing}
+        isModalOpen={anyModalOpen}
         canSaveHash={Boolean(displayedCalculatedHash)}
         shortcutLabel={shortcutLabel}
         onToggleTheme={handleToggleTheme}
+        onToggleInputMode={handleToggleInputMode}
         onOpenFile={openFilePicker}
         onSaveHash={() => void handleSaveHashToFile()}
         onClearAll={handleClearAll}
@@ -941,10 +1133,14 @@ export function App() {
           <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-surface)] px-12 py-10 shadow-[var(--shadow-popover)]">
             <Upload className="h-9 w-9 text-[var(--accent)]" />
             <p className="text-base font-semibold text-[var(--text-primary)]">
-              Drop file anywhere to hash locally
+              {inputMode === 'text'
+                ? 'Drop a text file to load its text'
+                : 'Drop file anywhere to hash locally'}
             </p>
             <p className="text-xs text-[var(--text-secondary)]">
-              Processed strictly in your browser — never uploaded
+              {inputMode === 'text'
+                ? 'Decoded locally as UTF-8 — never uploaded'
+                : 'Processed strictly in your browser — never uploaded'}
             </p>
           </div>
         </div>
@@ -956,10 +1152,14 @@ export function App() {
           {/* Quiet heading lockup */}
           <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 px-1">
             <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[var(--text-primary)]">
-              File Hash &amp; Integrity Verifier
+              {inputMode === 'text'
+                ? 'Text Hash & Integrity Verifier'
+                : 'File Hash & Integrity Verifier'}
             </h1>
             <p className="text-xs text-[var(--text-muted)]">
-              Private browser engine · 26 algorithms · Streaming chunks
+              {inputMode === 'text'
+                ? 'Private browser engine · 26 algorithms · UTF-8 text'
+                : 'Private browser engine · 26 algorithms · Streaming chunks'}
             </p>
           </div>
 
@@ -968,69 +1168,158 @@ export function App() {
             aria-label="Hash calculator and verifier"
             className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 sm:p-8 space-y-5"
           >
-            {/* Row 1: File selection */}
-            <div className="grid grid-cols-1 sm:grid-cols-[132px_1fr_auto] items-center gap-2.5 sm:gap-3">
-              <label
-                htmlFor="hexy-file-trigger"
-                className="text-sm font-medium text-[var(--text-secondary)]"
-              >
-                File
-              </label>
+            {/* Row 1: File selection OR Bare Text input */}
+            {inputMode === 'file' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-[132px_1fr_auto] items-center gap-2.5 sm:gap-3">
+                <label
+                  htmlFor="hexy-file-trigger"
+                  className="text-sm font-medium text-[var(--text-secondary)]"
+                >
+                  File
+                </label>
 
-              <div className="relative flex items-center min-w-0">
+                <div className="relative flex items-center min-w-0">
+                  <button
+                    id="hexy-file-trigger"
+                    type="button"
+                    disabled={isHashing}
+                    onClick={openFilePicker}
+                    className={`h-11 w-full flex items-center justify-between gap-3 rounded-lg border px-3.5 text-left text-sm transition-colors min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-55 disabled:pointer-events-none ${
+                      selectedFile
+                        ? 'border-[var(--border-strong)] bg-[var(--bg-inset)] text-[var(--text-primary)]'
+                        : 'border-dashed border-[var(--border-strong)] bg-[var(--bg-inset)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <FileIcon
+                        className="h-4 w-4 shrink-0 text-[var(--text-muted)]"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">
+                        {selectedFile
+                          ? selectedFile.name
+                          : 'Select a file or drag and drop anywhere...'}
+                      </span>
+                    </span>
+
+                    {selectedFile && (
+                      <span className="font-mono text-xs text-[var(--text-muted)] whitespace-nowrap shrink-0 tabular-nums pr-7">
+                        {formatFileSize(selectedFile.size)}
+                      </span>
+                    )}
+                  </button>
+
+                  {selectedFile && !isHashing && (
+                    <button
+                      type="button"
+                      aria-label="Clear selected file"
+                      onClick={() => handleFileChosen(null)}
+                      className="absolute right-2 inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+
                 <button
-                  id="hexy-file-trigger"
                   type="button"
                   disabled={isHashing}
                   onClick={openFilePicker}
-                  className={`h-11 w-full flex items-center justify-between gap-3 rounded-lg border px-3.5 text-left text-sm transition-colors min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-55 disabled:pointer-events-none ${
-                    selectedFile
-                      ? 'border-[var(--border-strong)] bg-[var(--bg-inset)] text-[var(--text-primary)]'
-                      : 'border-dashed border-[var(--border-strong)] bg-[var(--bg-inset)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text-secondary)]'
-                  }`}
+                  title="Choose a file to hash"
+                  className="inline-flex h-11 sm:w-40 items-center justify-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-4 text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                 >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <FileIcon
-                      className="h-4 w-4 shrink-0 text-[var(--text-muted)]"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">
-                      {selectedFile
-                        ? selectedFile.name
-                        : 'Select a file or drag and drop anywhere...'}
-                    </span>
-                  </span>
-
-                  {selectedFile && (
-                    <span className="font-mono text-xs text-[var(--text-muted)] whitespace-nowrap shrink-0 tabular-nums pr-7">
-                      {formatFileSize(selectedFile.size)}
-                    </span>
-                  )}
+                  <FolderOpen
+                    className="h-4 w-4 text-[var(--text-secondary)]"
+                    aria-hidden="true"
+                  />
+                  Browse
                 </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-[132px_1fr_auto] items-start gap-2.5 sm:gap-3">
+                <label
+                  htmlFor="text-mode-input"
+                  className="text-sm font-medium text-[var(--text-secondary)] sm:pt-2.5"
+                >
+                  Text
+                </label>
 
-                {selectedFile && !isHashing && (
+                <div className="min-w-0 space-y-1.5">
+                  <div className="relative min-w-0">
+                    <textarea
+                      ref={textInputRef}
+                      id="text-mode-input"
+                      spellCheck={false}
+                      disabled={isHashing}
+                      value={textInput}
+                      onChange={(e) => {
+                        setTextInput(e.target.value);
+                        setLoadedTextFileName(null);
+                        setTextInlineHint(null);
+                        if (!isHashing && rawCalculatedHash) {
+                          resetResultDisplay();
+                        }
+                      }}
+                      placeholder={`Enter or paste text to hash as UTF-8, or load/drop a text file... (${shortcutLabel}+Enter to calculate)`}
+                      className="h-24 min-h-[96px] w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] pl-3.5 pr-10 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/30 disabled:opacity-55 transition-colors block"
+                    />
+                    {textInput.length > 0 && !isHashing && (
+                      <button
+                        type="button"
+                        aria-label="Clear text input"
+                        onClick={() => {
+                          setTextInput('');
+                          setLoadedTextFileName(null);
+                          setTextInlineHint(null);
+                          if (rawCalculatedHash) resetResultDisplay();
+                        }}
+                        className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
+                    <span className="font-mono tabular-nums">
+                      {loadedTextFileName ? `Loaded from ${loadedTextFileName} · ` : ''}
+                      {textStats.chars.toLocaleString()} {textStats.chars === 1 ? 'char' : 'chars'} ·{' '}
+                      {formatFileSize(textStats.bytes)} (UTF-8)
+                    </span>
+                    {textInlineHint && <span>{textInlineHint}</span>}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-1 gap-2 sm:w-40 shrink-0">
                   <button
                     type="button"
-                    aria-label="Clear selected file"
-                    onClick={() => handleFileChosen(null)}
-                    className="absolute right-2 inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                    disabled={isHashing}
+                    onClick={() => void handlePasteTextInput()}
+                    title="Paste text from clipboard"
+                    className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-4 text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                   >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    <ClipboardPaste
+                      className="h-4 w-4 text-[var(--text-secondary)]"
+                      aria-hidden="true"
+                    />
+                    Paste
                   </button>
-                )}
+                  <button
+                    type="button"
+                    disabled={isHashing}
+                    onClick={openFilePicker}
+                    title="Load plain text from a file"
+                    className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-4 text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                  >
+                    <FolderOpen
+                      className="h-4 w-4 text-[var(--text-secondary)]"
+                      aria-hidden="true"
+                    />
+                    Load File
+                  </button>
+                </div>
               </div>
-
-              <button
-                type="button"
-                disabled={isHashing}
-                onClick={openFilePicker}
-                title="Choose a file to hash"
-                className="inline-flex h-11 sm:w-40 items-center justify-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-4 text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-              >
-                <FolderOpen className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
-                Browse
-              </button>
-            </div>
+            )}
 
             {/* Row 2: Expected Hash */}
             <div className="space-y-1.5">
@@ -1276,64 +1565,79 @@ export function App() {
             </div>
 
             {/* Row 6: Calculated Hash output */}
-            <div className="grid grid-cols-1 sm:grid-cols-[132px_1fr_auto] items-start gap-2.5 sm:gap-3 pt-1">
-              <label
-                htmlFor="calculated-hash-output"
-                className="text-sm font-medium text-[var(--text-secondary)] sm:pt-3"
-              >
-                Calculated Hash
-              </label>
-
-              <textarea
-                id="calculated-hash-output"
-                readOnly
-                spellCheck={false}
-                rows={displayedCalculatedHash.length > 64 ? 2 : 1}
-                value={displayedCalculatedHash}
-                title={displayedCalculatedHash || undefined}
-                placeholder="Calculated hash will appear here..."
-                onFocus={(e) => {
-                  if (displayedCalculatedHash) e.currentTarget.select();
-                }}
-                className={`w-full resize-none rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 font-mono text-[13px] leading-[1.45] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/40 min-w-0 break-all ${
-                  displayedCalculatedHash.length > 64
-                    ? 'py-2.5 min-h-[60px]'
-                    : 'h-11 py-[11px] overflow-hidden'
-                }`}
-              />
-
-              <div className="flex items-center gap-2 sm:w-40 shrink-0">
-                <button
-                  type="button"
-                  disabled={!displayedCalculatedHash || isHashing}
-                  onClick={() => void handleCopyCalculatedHash()}
-                  title="Copy calculated hash to clipboard"
-                  className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            <div className="space-y-1.5 pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-[132px_1fr_auto] items-start gap-2.5 sm:gap-3">
+                <label
+                  htmlFor="calculated-hash-output"
+                  className="text-sm font-medium text-[var(--text-secondary)] sm:pt-3"
                 >
-                  {copiedBriefly ? (
-                    <>
+                  Calculated Hash
+                </label>
+
+                <textarea
+                  id="calculated-hash-output"
+                  readOnly
+                  spellCheck={false}
+                  rows={displayedCalculatedHash.length > 64 ? 2 : 1}
+                  value={displayedCalculatedHash}
+                  title={displayedCalculatedHash || undefined}
+                  placeholder="Calculated hash will appear here..."
+                  onFocus={(e) => {
+                    if (displayedCalculatedHash) e.currentTarget.select();
+                  }}
+                  className={`w-full resize-none rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 font-mono text-[13px] leading-[1.45] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/40 min-w-0 break-all ${
+                    displayedCalculatedHash.length > 64
+                      ? 'py-2.5 min-h-[60px]'
+                      : 'h-11 py-[11px] overflow-hidden'
+                  }`}
+                />
+
+                <div className="flex items-center gap-2 sm:w-40 shrink-0">
+                  <button
+                    type="button"
+                    disabled={!displayedCalculatedHash || isHashing}
+                    onClick={() => void handleCopyCalculatedHash()}
+                    title="Copy calculated hash to clipboard"
+                    className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                  >
+                    {copiedBriefly ? (
+                      <>
+                        <Check className="h-4 w-4 text-[var(--success)]" aria-hidden="true" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
+                        Copy
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!displayedCalculatedHash || isHashing}
+                    onClick={() => void handleSaveHashToFile()}
+                    title={`Save calculated hash to file (${shortcutLabel}+S)`}
+                    aria-label="Save hash to file"
+                    className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45 disabled:pointer-events-none transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                  >
+                    {savedFeedback ? (
                       <Check className="h-4 w-4 text-[var(--success)]" aria-hidden="true" />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
-                      Copy
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={!displayedCalculatedHash || isHashing}
-                  onClick={() => void handleSaveHashToFile()}
-                  title={`Save calculated hash to file (${shortcutLabel}+S)`}
-                  aria-label="Save hash to file"
-                  className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45 disabled:pointer-events-none transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                >
-                  <Download className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
-                </button>
+                    ) : (
+                      <Download
+                        className="h-4 w-4 text-[var(--text-secondary)]"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                </div>
               </div>
+
+              {savedFeedback && (
+                <div role="status" className="sm:pl-[144px] text-xs text-[var(--text-muted)]">
+                  {savedFeedback}
+                </div>
+              )}
             </div>
           </section>
 
@@ -1342,7 +1646,11 @@ export function App() {
             <div className="flex flex-wrap items-center gap-2">
               <span>100% client-side</span>
               <span aria-hidden="true">·</span>
-              <span>Files never leave your browser</span>
+              <span>
+                {inputMode === 'text'
+                  ? 'Text never leaves your browser'
+                  : 'Files never leave your browser'}
+              </span>
               <span aria-hidden="true">·</span>
               <span>Preferences &amp; logs stored locally</span>
             </div>

@@ -2,6 +2,18 @@
 
 All notable changes to **Hexy** will be documented in this file.
 
+## [0.2.0] - 2026-11-30
+
+### Added
+- **Text Mode** (`Edit → Text Mode`): enter, paste, or load UTF-8 text files to hash and verify bare text directly across all 26 algorithms (including empty strings), with live UTF-8 byte count, binary/size guards, and line-ending normalization notice.
+
+### Fixed
+- Preserved exact leading/trailing whitespace and newlines when using the **Paste** button in Text Mode.
+- Preserved verification status in the progress bar after copying or saving a hash, or when pasting from an empty clipboard.
+- Prevented stacked top-level modal shortcuts and ensured open menu dropdowns dismiss immediately when opening a modal via keyboard shortcut.
+- Ignored non-file drags so native text drag-and-drop works inside inputs and text areas without triggering the file-drop overlay.
+- Scanned full loaded text files for embedded NUL bytes, aligned colon-hex preview validation with strict parser rules, and removed cleared log storage keys cleanly.
+
 ## [0.0.1] - 2026-11-26
 
 ### Added

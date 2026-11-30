@@ -65,12 +65,16 @@ export function HelpModal({ open, shortcutLabel, onClose }: HelpModalProps) {
           <div className="space-y-5 text-sm leading-relaxed text-[var(--text-secondary)]">
             <div className="space-y-3.5">
               <div>
-                <h3 className="font-semibold text-[var(--text-primary)]">1. Select a File</h3>
+                <h3 className="font-semibold text-[var(--text-primary)]">
+                  1. Select a File or Switch to Text Mode
+                </h3>
                 <p className="mt-0.5">
                   Click <strong className="text-[var(--text-primary)]">Browse</strong> (or{' '}
                   <strong className="text-[var(--text-primary)]">File → Open...</strong>), or drag
-                  and drop a file directly onto the window. All hashing happens strictly inside your
-                  browser using streaming chunks — files never leave your device.
+                  and drop a file directly onto the window. To hash bare UTF-8 text instead of a
+                  file, toggle <strong className="text-[var(--text-primary)]">Edit → Text Mode</strong>{' '}
+                  and type, paste, or load a plain-text file. All hashing happens strictly inside
+                  your browser — data never leaves your device.
                 </p>
               </div>
 
@@ -135,11 +139,12 @@ export function HelpModal({ open, shortcutLabel, onClose }: HelpModalProps) {
                 <table className="w-full text-left text-xs">
                   <tbody className="divide-y divide-[var(--border-subtle)]">
                     {[
-                      [`${shortcutLabel}+O`, 'Open file'],
+                      [`${shortcutLabel}+O`, 'Open file / Load text file'],
                       [`${shortcutLabel}+S`, 'Save calculated hash to file'],
                       [`${shortcutLabel}+,`, 'Open Preferences'],
                       [`${shortcutLabel}+L`, 'View persistent logs'],
-                      ['Enter', 'Calculate & Verify Hash'],
+                      ['Enter', 'Calculate & Verify Hash (outside text area)'],
+                      [`${shortcutLabel}+Enter`, 'Calculate & Verify Hash (including Text Mode)'],
                       ['F1', 'Show How to Use'],
                     ].map(([keys, desc]) => (
                       <tr key={keys} className="bg-[var(--bg-inset)]/50">
