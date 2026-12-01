@@ -33,6 +33,29 @@ export const SUPPORTED_ALGORITHMS = [
 
 export type HashAlgorithm = (typeof SUPPORTED_ALGORITHMS)[number];
 
+export const HMAC_ALGORITHMS = [
+  'HMAC-SHA-1',
+  'HMAC-SHA-224',
+  'HMAC-SHA-256',
+  'HMAC-SHA-384',
+  'HMAC-SHA-512',
+  'HMAC-SHA-512/256',
+  'HMAC-SHA3-224',
+  'HMAC-SHA3-256',
+  'HMAC-SHA3-384',
+  'HMAC-SHA3-512',
+] as const;
+
+export type HmacAlgorithm = (typeof HMAC_ALGORITHMS)[number];
+
+export const TEXT_ONLY_ALGORITHMS = ['ARGON2ID', 'BCRYPT'] as const;
+
+export type TextOnlyAlgorithm = (typeof TEXT_ONLY_ALGORITHMS)[number];
+
+export type StandardOrHmacAlgorithm = HashAlgorithm | HmacAlgorithm;
+
+export type AnyHashAlgorithm = HashAlgorithm | HmacAlgorithm | TextOnlyAlgorithm;
+
 export interface AlgorithmInfo {
   name: HashAlgorithm;
   bits: number;
@@ -69,6 +92,49 @@ export const ALGORITHM_INFO_LIST: readonly AlgorithmInfo[] = [
   { name: 'ADLER32', bits: 32, hexLength: 8, family: 'Checksum' },
 ];
 
+export interface HmacAlgorithmInfo {
+  name: HmacAlgorithm;
+  baseAlgorithm: HashAlgorithm;
+  bits: number;
+  hexLength: number;
+  family: string;
+}
+
+export const HMAC_ALGORITHM_INFO_LIST: readonly HmacAlgorithmInfo[] = [
+  { name: 'HMAC-SHA-1', baseAlgorithm: 'SHA-1', bits: 160, hexLength: 40, family: 'HMAC · SHA-1' },
+  { name: 'HMAC-SHA-224', baseAlgorithm: 'SHA-224', bits: 224, hexLength: 56, family: 'HMAC · SHA-2' },
+  { name: 'HMAC-SHA-256', baseAlgorithm: 'SHA-256', bits: 256, hexLength: 64, family: 'HMAC · SHA-2' },
+  { name: 'HMAC-SHA-384', baseAlgorithm: 'SHA-384', bits: 384, hexLength: 96, family: 'HMAC · SHA-2' },
+  { name: 'HMAC-SHA-512', baseAlgorithm: 'SHA-512', bits: 512, hexLength: 128, family: 'HMAC · SHA-2' },
+  { name: 'HMAC-SHA-512/256', baseAlgorithm: 'SHA-512/256', bits: 256, hexLength: 64, family: 'HMAC · SHA-2' },
+  { name: 'HMAC-SHA3-224', baseAlgorithm: 'SHA3-224', bits: 224, hexLength: 56, family: 'HMAC · SHA-3' },
+  { name: 'HMAC-SHA3-256', baseAlgorithm: 'SHA3-256', bits: 256, hexLength: 64, family: 'HMAC · SHA-3' },
+  { name: 'HMAC-SHA3-384', baseAlgorithm: 'SHA3-384', bits: 384, hexLength: 96, family: 'HMAC · SHA-3' },
+  { name: 'HMAC-SHA3-512', baseAlgorithm: 'SHA3-512', bits: 512, hexLength: 128, family: 'HMAC · SHA-3' },
+];
+
+export interface TextOnlyAlgorithmInfo {
+  name: TextOnlyAlgorithm;
+  family: string;
+  format: string;
+  notes: string;
+}
+
+export const TEXT_ONLY_ALGORITHM_INFO_LIST: readonly TextOnlyAlgorithmInfo[] = [
+  {
+    name: 'ARGON2ID',
+    family: 'Password KDF (RFC 9106)',
+    format: '$argon2id$v=19$...',
+    notes: 'Text Mode only · Memory-hard · PHC string',
+  },
+  {
+    name: 'BCRYPT',
+    family: 'Password KDF (OpenBSD)',
+    format: '$2b$ / $2a$ / $2y$',
+    notes: 'Text Mode only · 72-byte input limit',
+  },
+];
+
 export interface ParsedExpectedHash {
   hexHash: string;
   fromBase64: boolean;
@@ -84,6 +150,26 @@ const HEX_DIGITS = '0123456789abcdef';
 
 export function isSupportedAlgorithm(value: string): value is HashAlgorithm {
   return (SUPPORTED_ALGORITHMS as readonly string[]).includes(value);
+}
+
+export function isHmacAlgorithm(value: string): value is HmacAlgorithm {
+  return (HMAC_ALGORITHMS as readonly string[]).includes(value);
+}
+
+export function isTextOnlyAlgorithm(value: string): value is TextOnlyAlgorithm {
+  return (TEXT_ONLY_ALGORITHMS as readonly string[]).includes(value);
+}
+
+/**
+ * Extracts the underlying base hash algorithm from an HMAC algorithm name (e.g., "HMAC-SHA-256" -> "SHA-256").
+ */
+export function getHmacBaseAlgorithm(algorithm: string): HashAlgorithm | null {
+  const upper = algorithm.trim().toUpperCase();
+  if (!upper.startsWith('HMAC-')) {
+    return null;
+  }
+  const base = upper.slice(5);
+  return isSupportedAlgorithm(base) ? base : null;
 }
 
 /**
@@ -325,46 +411,76 @@ export function getProbableHashAlgorithms(hexHash: string | null | undefined): H
 }
 
 /**
- * Returns the expected hexadecimal digest character length for a supported algorithm, or -1 if unknown.
+ * Returns probable HMAC-SHA algorithm names matching the length of hexHash.
+ */
+export function getProbableHmacAlgorithms(hexHash: string | null | undefined): HmacAlgorithm[] {
+  if (!hexHash || !isHex(hexHash)) {
+    return [];
+  }
+
+  switch (hexHash.length) {
+    case 40:
+      return ['HMAC-SHA-1'];
+    case 56:
+      return ['HMAC-SHA-224', 'HMAC-SHA3-224'];
+    case 64:
+      return ['HMAC-SHA-256', 'HMAC-SHA3-256', 'HMAC-SHA-512/256'];
+    case 96:
+      return ['HMAC-SHA-384', 'HMAC-SHA3-384'];
+    case 128:
+      return ['HMAC-SHA-512', 'HMAC-SHA3-512'];
+    default:
+      return [];
+  }
+}
+
+/**
+ * Returns the expected hexadecimal digest character length for a supported standard or HMAC algorithm, or -1 if unknown.
  */
 export function getExpectedHexLength(algorithm: string | null | undefined): number {
   if (!algorithm) {
     return -1;
   }
-  switch (algorithm.trim().toUpperCase()) {
+  const upper = algorithm.trim().toUpperCase();
+  const base = upper.startsWith('HMAC-') ? upper.slice(5) : upper;
+  switch (base) {
     case 'CRC32':
     case 'CRC32C':
     case 'ADLER32':
-      return 8;
+      return upper.startsWith('HMAC-') ? -1 : 8;
     case 'MD5':
     case 'BLAKE2S-128':
-      return 32;
+      return upper.startsWith('HMAC-') ? -1 : 32;
     case 'SHA-1':
-    case 'RIPEMD160':
       return 40;
+    case 'RIPEMD160':
+      return upper.startsWith('HMAC-') ? -1 : 40;
     case 'SHA-224':
     case 'SHA3-224':
       return 56;
     case 'SHA-256':
     case 'SHA-512/256':
     case 'SHA3-256':
+      return 64;
     case 'SHAKE128-256':
     case 'BLAKE2S-256':
     case 'BLAKE2B-256':
     case 'BLAKE3-256':
     case 'ASCON-HASH256':
     case 'SM3':
-      return 64;
+      return upper.startsWith('HMAC-') ? -1 : 64;
     case 'SHA-384':
     case 'SHA3-384':
-    case 'BLAKE2B-384':
       return 96;
+    case 'BLAKE2B-384':
+      return upper.startsWith('HMAC-') ? -1 : 96;
     case 'SHA-512':
     case 'SHA3-512':
+      return 128;
     case 'SHAKE256-512':
     case 'BLAKE2B-512':
     case 'WHIRLPOOL':
-      return 128;
+      return upper.startsWith('HMAC-') ? -1 : 128;
     default:
       return -1;
   }
@@ -380,7 +496,9 @@ export function describeLengthMismatch(
 ): string {
   const actualLen = expectedHex ? expectedHex.length : 0;
   const expectedLen = getExpectedHexLength(selectedAlgo);
-  const matchingAlgos = getProbableHashAlgorithms(expectedHex);
+  const hmacMatches = isHmacAlgorithm(selectedAlgo) ? getProbableHmacAlgorithms(expectedHex) : [];
+  const matchingAlgos =
+    hmacMatches.length > 0 ? hmacMatches : getProbableHashAlgorithms(expectedHex);
   const matchingHint = matchingAlgos.length === 0 ? '' : ` (${matchingAlgos.join(', ')})`;
   const expectedHint = expectedLen > 0 ? ` (expects ${expectedLen} hex characters)` : '';
   const sourceNote = fromBase64 ? ' (decoded from Base64)' : '';
@@ -388,11 +506,15 @@ export function describeLengthMismatch(
 }
 
 /**
- * Formats a hex digest according to user case preference.
+ * Formats a digest according to user case preference.
+ * PHC password hash strings ($argon2id$..., $2a$/$2b$/$2y$...) are case-sensitive Base64 and are always preserved verbatim.
  */
 export function formatHashForDisplay(hexHash: string | null | undefined, uppercase: boolean): string {
   if (!hexHash) {
     return '';
+  }
+  if (hexHash.startsWith('$')) {
+    return hexHash;
   }
   return uppercase ? hexHash.toUpperCase() : hexHash.toLowerCase();
 }

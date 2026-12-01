@@ -2,10 +2,23 @@
 
 All notable changes to **Hexy** will be documented in this file.
 
+## [0.2.1] - 2026-11-30
+
+### Fixed
+- Hardened Argon2id PHC string parsing to reject malformed, duplicate, or unknown parameter keys strictly.
+- Stripped invisible BOM and zero-width characters consistently when detecting, previewing, and verifying Argon2id and bcrypt PHC strings.
+- Trimmed surrounding whitespace on 22-character bcrypt Base64 salts and added an O(1) fast path for bcrypt 72-byte truncation checks on large text inputs.
+- Cleared stale `Error` and `Cancelled` progress states whenever inputs or KDF options are edited.
+- Prevented saving unrelated Preferences (such as Uppercase Output or Logging) from resetting the currently selected algorithm when the default algorithm was unchanged.
+- Reset HMAC secret key visibility to default on **Clear All** and restored keyboard focus cleanly to the parent modal when confirming **Clear Logs**.
+- Synchronized page title, OpenGraph, Twitter Card, JSON-LD, `package.json`, and `README.md` descriptions with Text Mode, HMAC-SHA, Argon2id, and bcrypt support.
+
 ## [0.2.0] - 2026-11-30
 
 ### Added
 - **Text Mode** (`Edit → Text Mode`): enter, paste, or load UTF-8 text files to hash and verify bare text directly across all 26 algorithms (including empty strings), with live UTF-8 byte count, binary/size guards, and line-ending normalization notice.
+- **Argon2id & bcrypt (Text Mode Only)**: generate and verify RFC 9106 `$argon2id$v=19$...` and OpenBSD `$2a$` / `$2b$` / `$2y$` password hashes locally inside the Web Worker with Salt input, **Generate Random**, and OWASP cost/memory presets (hidden in File Mode and excluded from length-based Auto-Detect).
+- **HMAC-SHA Keyed Hashing (Files & Text)**: added 10 explicit HMAC-SHA algorithms (`HMAC-SHA-1`, `HMAC-SHA-224`, `HMAC-SHA-256`, `HMAC-SHA-384`, `HMAC-SHA-512`, `HMAC-SHA-512/256`, `HMAC-SHA3-224`, `HMAC-SHA3-256`, `HMAC-SHA3-384`, `HMAC-SHA3-512`) with a contextual **Secret Key** field that appears only when an HMAC algorithm is selected (secret keys are never logged).
 
 ### Fixed
 - Preserved exact leading/trailing whitespace and newlines when using the **Paste** button in Text Mode.

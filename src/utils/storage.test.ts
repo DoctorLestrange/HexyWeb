@@ -16,7 +16,7 @@ test('APP_VERSION matches package.json version', () => {
     version: string;
   };
   assert.equal(APP_VERSION, pkg.version);
-  assert.equal(APP_VERSION, '0.2.0');
+  assert.equal(APP_VERSION, '0.2.1');
 });
 
 function createMemoryStorage(): StorageLike {

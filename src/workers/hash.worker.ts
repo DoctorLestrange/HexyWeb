@@ -1,12 +1,28 @@
 import { calculateBlobHash, formatHashError } from '../utils/hashEngine';
-import type { HashAlgorithm } from '../utils/hashUtils';
+import { runArgon2id, runBcrypt } from '../utils/kdfEngine';
+import type {
+  AnyHashAlgorithm,
+  StandardOrHmacAlgorithm,
+  TextOnlyAlgorithm,
+} from '../utils/hashUtils';
 
 export interface HashWorkerStartMessage {
   type: 'start';
   jobId: number;
   file: Blob;
-  algorithms: HashAlgorithm[];
+  algorithms: StandardOrHmacAlgorithm[];
   expectedHex: string | null;
+  hmacKeyBytes?: Uint8Array | null;
+}
+
+export interface HashWorkerStartKdfMessage {
+  type: 'start-kdf';
+  jobId: number;
+  algorithm: TextOnlyAlgorithm;
+  text: string;
+  salt: string;
+  presetId: string;
+  expectedPhc: string | null;
 }
 
 export interface HashWorkerCancelMessage {
@@ -14,12 +30,15 @@ export interface HashWorkerCancelMessage {
   jobId: number;
 }
 
-export type HashWorkerInbound = HashWorkerStartMessage | HashWorkerCancelMessage;
+export type HashWorkerInbound =
+  | HashWorkerStartMessage
+  | HashWorkerStartKdfMessage
+  | HashWorkerCancelMessage;
 
 export interface HashWorkerProgressEvent {
   type: 'progress';
   jobId: number;
-  algorithm: HashAlgorithm;
+  algorithm: AnyHashAlgorithm;
   percent: number;
   bytesRead: number;
   totalBytes: number;
@@ -29,8 +48,8 @@ export interface HashWorkerDoneEvent {
   type: 'done';
   jobId: number;
   matched: boolean;
-  matchedAlgo: HashAlgorithm | null;
-  lastAlgo: HashAlgorithm | null;
+  matchedAlgo: AnyHashAlgorithm | null;
+  lastAlgo: AnyHashAlgorithm | null;
   displayHash: string;
 }
 
@@ -67,7 +86,7 @@ self.onmessage = async (event: MessageEvent<HashWorkerInbound>) => {
     const isCancelled = () => cancelledJobId === msg.jobId || activeJobId !== msg.jobId;
 
     try {
-      let lastAlgo: HashAlgorithm | null = null;
+      let lastAlgo: StandardOrHmacAlgorithm | null = null;
       let lastHash = '';
 
       for (const algo of msg.algorithms) {
@@ -100,7 +119,10 @@ self.onmessage = async (event: MessageEvent<HashWorkerInbound>) => {
                 totalBytes,
               } satisfies HashWorkerProgressEvent);
             }
-          }
+          },
+          undefined,
+          false,
+          msg.hmacKeyBytes
         );
 
         if (isCancelled() || hashResult === null) {
@@ -131,6 +153,66 @@ self.onmessage = async (event: MessageEvent<HashWorkerInbound>) => {
         matchedAlgo: null,
         lastAlgo,
         displayHash: lastHash,
+      } satisfies HashWorkerDoneEvent);
+    } catch (err) {
+      self.postMessage({
+        type: 'error',
+        jobId: msg.jobId,
+        message: formatHashError(err),
+      } satisfies HashWorkerErrorEvent);
+    }
+    return;
+  }
+
+  if (msg.type === 'start-kdf') {
+    activeJobId = msg.jobId;
+    const isCancelled = () => cancelledJobId === msg.jobId || activeJobId !== msg.jobId;
+
+    try {
+      self.postMessage({
+        type: 'progress',
+        jobId: msg.jobId,
+        algorithm: msg.algorithm,
+        percent: 0,
+        bytesRead: 0,
+        totalBytes: 100,
+      } satisfies HashWorkerProgressEvent);
+
+      const runner = msg.algorithm === 'ARGON2ID' ? runArgon2id : runBcrypt;
+      const result = await runner(
+        msg.text,
+        {
+          salt: msg.salt,
+          presetId: msg.presetId,
+          expectedPhc: msg.expectedPhc,
+        },
+        isCancelled,
+        (percent) => {
+          if (!isCancelled()) {
+            self.postMessage({
+              type: 'progress',
+              jobId: msg.jobId,
+              algorithm: msg.algorithm,
+              percent,
+              bytesRead: percent,
+              totalBytes: 100,
+            } satisfies HashWorkerProgressEvent);
+          }
+        }
+      );
+
+      if (isCancelled() || result === null) {
+        self.postMessage({ type: 'cancelled', jobId: msg.jobId } satisfies HashWorkerCancelledEvent);
+        return;
+      }
+
+      self.postMessage({
+        type: 'done',
+        jobId: msg.jobId,
+        matched: result.matched,
+        matchedAlgo: result.matched ? msg.algorithm : null,
+        lastAlgo: msg.algorithm,
+        displayHash: result.hash,
       } satisfies HashWorkerDoneEvent);
     } catch (err) {
       self.postMessage({

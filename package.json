@@ -1,7 +1,7 @@
 {
   "name": "hexy-web",
-  "version": "0.2.0",
-  "description": "Fast, lightweight, privacy-first web utility for client-side file hashing and integrity verification supporting 26 cryptographic hash and checksum algorithms.",
+  "version": "0.2.1",
+  "description": "Fast, lightweight, privacy-first web utility for client-side file & text hashing and integrity verification supporting 26 hash/checksum algorithms, 10 HMAC-SHA algorithms, Argon2id, and bcrypt.",
   "author": "DoctorLestrange",
   "license": "MIT",
   "private": true,
@@ -17,6 +17,10 @@
   "keywords": [
     "hash",
     "checksum",
+    "hmac",
+    "argon2",
+    "bcrypt",
+    "text-hashing",
     "sha256",
     "sha3",
     "blake3",
@@ -36,6 +40,7 @@
   },
   "dependencies": {
     "@noble/hashes": "^1.8.0",
+    "bcryptjs": "^3.0.3",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

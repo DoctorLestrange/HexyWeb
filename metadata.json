@@ -1,4 +1,4 @@
 {
   "name": "Hexy",
-  "description": "Fast, lightweight, privacy-first web utility for client-side file hashing and integrity verification supporting 26 cryptographic hash and checksum algorithms."
+  "description": "Fast, lightweight, privacy-first web utility for client-side file & text hashing and integrity verification supporting 26 hash/checksum algorithms, 10 HMAC-SHA algorithms, Argon2id, and bcrypt."
 }

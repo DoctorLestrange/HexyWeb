@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateBlobHash, calculateBytesHash, formatHashError } from './hashEngine';
+import { createHmac } from 'node:crypto';
+import { calculateBlobHash, calculateBytesHash, createStreamingHmac, formatHashError } from './hashEngine';
 
 const EMPTY_VECTORS: Record<string, string> = {
   MD5: 'd41d8cd98f00b204e9800998ecf8427e',
@@ -153,3 +154,63 @@ test('formatHashError translates NotReadableError DOMException cleanly', () => {
   assert.equal(formatHashError(new Error('boom')), 'boom');
   assert.equal(formatHashError(null), 'Hashing failed.');
 });
+
+test('HMAC-SHA algorithms match Node OpenSSL vectors across short/long keys, empty payloads, streaming chunks, and require a secret key', async () => {
+  const enc = new TextEncoder();
+  const msg = enc.encode('The quick brown fox jumps over the lazy dog');
+  const shortKey = enc.encode('key');
+  const longKey = enc.encode('k'.repeat(150)); // exceeds both 64-byte and 128-byte block sizes
+
+  // RFC 4231 / Wikipedia canonical HMAC-SHA-256 vector using explicit HMAC-SHA-256 name
+  assert.equal(
+    calculateBytesHash(msg, 'HMAC-SHA-256', () => false, undefined, 256, shortKey),
+    'f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8'
+  );
+
+  // Explicit HMAC-SHA-* algorithms require a non-empty secret key
+  await assert.rejects(
+    () => calculateBlobHash(new Blob([msg]), 'HMAC-SHA-256'),
+    /Secret Key/
+  );
+  assert.throws(
+    () => calculateBytesHash(msg, 'HMAC-SHA-512', () => false, undefined, 256, new Uint8Array(0)),
+    /Secret Key/
+  );
+
+  const pairs: Array<[string, string]> = [
+    ['HMAC-SHA-1', 'sha1'],
+    ['HMAC-SHA-224', 'sha224'],
+    ['HMAC-SHA-256', 'sha256'],
+    ['HMAC-SHA-384', 'sha384'],
+    ['HMAC-SHA-512', 'sha512'],
+    ['HMAC-SHA-512/256', 'sha512-256'],
+    ['HMAC-SHA3-224', 'sha3-224'],
+    ['HMAC-SHA3-256', 'sha3-256'],
+    ['HMAC-SHA3-384', 'sha3-384'],
+    ['HMAC-SHA3-512', 'sha3-512'],
+  ];
+
+  for (const [hexyAlgo, nodeAlgo] of pairs) {
+    for (const key of [shortKey, longKey]) {
+      for (const payload of [new Uint8Array(0), msg]) {
+        const expected = createHmac(nodeAlgo, key).update(payload).digest('hex');
+        const actual = await calculateBlobHash(
+          new Blob([payload]),
+          hexyAlgo,
+          () => false,
+          undefined,
+          7,
+          false,
+          key
+        );
+        assert.equal(actual, expected, `HMAC mismatch for ${hexyAlgo} (keyLen=${key.length}, msgLen=${payload.length})`);
+      }
+    }
+  }
+
+  // Non-HMAC algorithms reject HMAC cleanly
+  for (const unsupported of ['CRC32', 'CRC32C', 'ADLER32', 'BLAKE3-256', 'ASCON-HASH256', 'SHAKE128-256']) {
+    assert.throws(() => createStreamingHmac(unsupported, shortKey), /HMAC is not supported/);
+  }
+});
+

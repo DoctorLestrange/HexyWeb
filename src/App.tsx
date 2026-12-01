@@ -7,6 +7,8 @@ import {
   ClipboardPaste,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   File as FileIcon,
   FolderOpen,
   Hash,
@@ -17,17 +19,38 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  HMAC_ALGORITHMS,
   SUPPORTED_ALGORITHMS,
+  TEXT_ONLY_ALGORITHMS,
   describeLengthMismatch,
   formatFileSize,
   formatHashForDisplay,
   getExpectedHexLength,
   getProbableHashAlgorithms,
+  getProbableHmacAlgorithms,
   isHex,
+  isHmacAlgorithm,
+  isTextOnlyAlgorithm,
   parseExpectedHash,
   suggestSaveFileName,
-  type HashAlgorithm,
+  type AnyHashAlgorithm,
+  type StandardOrHmacAlgorithm,
+  type TextOnlyAlgorithm,
 } from './utils/hashUtils';
+import {
+  DEFAULT_ARGON2ID_PRESET_ID,
+  DEFAULT_BCRYPT_PRESET_ID,
+  cleanPhcInput,
+  detectPhcAlgorithm,
+  generateRandomArgon2Salt,
+  generateRandomBcryptSalt,
+  getBcryptPreset,
+  normalizeBcryptSaltInput,
+  parseArgon2idPhc,
+  parseBcryptPhc,
+  validateArgon2SaltInput,
+  willBcryptTruncate,
+} from './utils/kdfEngine';
 import {
   APP_VERSION,
   THEME_OPTIONS,
@@ -48,6 +71,7 @@ import {
 } from './utils/textMode';
 import type { HashWorkerInbound, HashWorkerOutbound } from './workers/hash.worker';
 import { MenuBar } from './components/MenuBar';
+import { KdfOptionsPanel } from './components/KdfOptionsPanel';
 import { PreferencesModal } from './components/PreferencesModal';
 import { LogsModal } from './components/LogsModal';
 import { HelpModal } from './components/HelpModal';
@@ -70,14 +94,22 @@ export function App() {
   const [textInput, setTextInput] = useState('');
   const [loadedTextFileName, setLoadedTextFileName] = useState<string | null>(null);
   const [expectedHashInput, setExpectedHashInput] = useState('');
+  const [secretKey, setSecretKey] = useState('');
+  const [showSecretKey, setShowSecretKey] = useState(true);
   const [selectAlgoEnabled, setSelectAlgoEnabled] = useState(true);
-  const [selectedAlgorithm, setSelectedAlgorithm] = useState<HashAlgorithm>(
+  const [selectedAlgorithm, setSelectedAlgorithm] = useState<AnyHashAlgorithm>(
     preferences.defaultAlgorithm
   );
 
+  // Text-Mode-only Password KDF controls (separate state per KDF so switching preserves inputs)
+  const [argon2Salt, setArgon2Salt] = useState('');
+  const [argon2PresetId, setArgon2PresetId] = useState(DEFAULT_ARGON2ID_PRESET_ID);
+  const [bcryptSalt, setBcryptSalt] = useState('');
+  const [bcryptPresetId, setBcryptPresetId] = useState(DEFAULT_BCRYPT_PRESET_ID);
+
   const [rawCalculatedHash, setRawCalculatedHash] = useState('');
   const [lastCalculatedFileName, setLastCalculatedFileName] = useState<string | null>(null);
-  const [lastCalculatedAlgo, setLastCalculatedAlgo] = useState<HashAlgorithm | null>(null);
+  const [lastCalculatedAlgo, setLastCalculatedAlgo] = useState<string | null>(null);
 
   const [isHashing, setIsHashing] = useState(false);
   const [progressPercent, setProgressPercent] = useState(0);
@@ -102,6 +134,7 @@ export function App() {
   preferencesRef.current = preferences;
   const inputModeRef = useRef<InputMode>(inputMode);
   inputModeRef.current = inputMode;
+  const lastFileModeAlgorithmRef = useRef<StandardOrHmacAlgorithm>(preferences.defaultAlgorithm);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textInputRef = useRef<HTMLTextAreaElement>(null);
   const expectedHashRef = useRef<HTMLInputElement>(null);
@@ -116,9 +149,10 @@ export function App() {
     sourceType: InputMode;
     logLabel: string;
     saveBaseName: string | null;
-    algorithms: HashAlgorithm[];
-    expectedHex: string | null;
+    algorithms: AnyHashAlgorithm[];
+    expectedValue: string | null;
     fromBase64: boolean;
+    isKdf: boolean;
   } | null>(null);
 
   const isMac = useMemo(() => {
@@ -186,29 +220,138 @@ export function App() {
     [inputMode, textInput]
   );
 
+  const isKdfActive =
+    inputMode === 'text' && selectAlgoEnabled && isTextOnlyAlgorithm(selectedAlgorithm);
+
+  const isHmacSelected = selectAlgoEnabled && isHmacAlgorithm(selectedAlgorithm);
+
+  const secretKeyBytesLength = useMemo(
+    () => (isHmacSelected && secretKey.length > 0 ? encodeTextToUtf8Bytes(secretKey).byteLength : 0),
+    [isHmacSelected, secretKey]
+  );
+
+  const bcryptTruncates = useMemo(
+    () => (isKdfActive && selectedAlgorithm === 'BCRYPT' ? willBcryptTruncate(textInput) : false),
+    [isKdfActive, selectedAlgorithm, textInput]
+  );
+
   // Quiet live parser preview for Expected Hash (purely informational unboxed helper text)
   const expectedHashPreview = useMemo<{ text: string; tone: 'muted' | 'warning' } | null>(() => {
-    const trimmed = expectedHashInput.trim();
+    const trimmed = cleanPhcInput(expectedHashInput);
     if (!trimmed) return null;
+
+    const detectedPhc = detectPhcAlgorithm(trimmed);
+    if (detectedPhc !== null) {
+      if (inputMode === 'file') {
+        return {
+          text: 'Argon2id / bcrypt strings can only be verified in Text Mode (Edit → Text Mode).',
+          tone: 'warning',
+        };
+      }
+      if (!selectAlgoEnabled) {
+        return {
+          text: 'Password KDFs are excluded from Auto-Detect — check "Select Hash Algorithm" and pick ARGON2ID or BCRYPT.',
+          tone: 'warning',
+        };
+      }
+      if (detectedPhc === 'UNSUPPORTED_ARGON2') {
+        return {
+          text: 'Detected $argon2i$ or $argon2d$ string — Hexy supports Argon2id ($argon2id$...).',
+          tone: 'warning',
+        };
+      }
+      if (detectedPhc === 'ARGON2ID') {
+        if (selectedAlgorithm !== 'ARGON2ID') {
+          return {
+            text: `Argon2id string detected — select ARGON2ID instead of ${selectedAlgorithm} to verify it.`,
+            tone: 'warning',
+          };
+        }
+        try {
+          const parsed = parseArgon2idPhc(trimmed);
+          const vNum = parsed.version === 0x13 ? 19 : 16;
+          return {
+            text: `Argon2id PHC string (v=${vNum}, m=${parsed.m} KiB, t=${parsed.t}, p=${parsed.p}) · Ready to verify`,
+            tone: 'muted',
+          };
+        } catch (err) {
+          return {
+            text: err instanceof Error ? err.message : 'Invalid Argon2id PHC string.',
+            tone: 'warning',
+          };
+        }
+      }
+      if (detectedPhc === 'BCRYPT') {
+        if (selectedAlgorithm !== 'BCRYPT') {
+          return {
+            text: `bcrypt string detected — select BCRYPT instead of ${selectedAlgorithm} to verify it.`,
+            tone: 'warning',
+          };
+        }
+        try {
+          const parsed = parseBcryptPhc(trimmed);
+          return {
+            text: `bcrypt hash ($${parsed.variant}$, cost ${parsed.cost}) · Ready to verify`,
+            tone: 'muted',
+          };
+        } catch (err) {
+          return {
+            text: err instanceof Error ? err.message : 'Invalid bcrypt hash string.',
+            tone: 'warning',
+          };
+        }
+      }
+    }
+
+    if (isKdfActive) {
+      return {
+        text:
+          selectedAlgorithm === 'ARGON2ID'
+            ? 'Enter a standard $argon2id$v=19$m=...,t=...,p=...$<salt>$<hash> string to verify'
+            : 'Enter a 60-character $2a$, $2b$, or $2y$ bcrypt hash string to verify',
+        tone: 'warning',
+      };
+    }
+
     try {
       const parsed = parseExpectedHash(trimmed);
       if (!parsed) return null;
-      const matches = getProbableHashAlgorithms(parsed.hexHash);
-      const countLabel =
-        matches.length === 1
-          ? matches[0]
-          : `${matches.length} algorithms (${matches.slice(0, 3).join(', ')}${matches.length > 3 ? ', ...' : ''})`;
       const prefix = parsed.fromBase64
         ? `Base64 decoded to ${parsed.hexHash.length} hex chars`
         : `${parsed.hexHash.length} hex chars`;
 
-      if (selectAlgoEnabled && !matches.includes(selectedAlgorithm)) {
+      if (isHmacSelected) {
         const expectedLen = getExpectedHexLength(selectedAlgorithm);
+        if (parsed.hexHash.length !== expectedLen) {
+          const hmacMatches = getProbableHmacAlgorithms(parsed.hexHash);
+          const hintMatches =
+            hmacMatches.length > 0 ? hmacMatches : getProbableHashAlgorithms(parsed.hexHash);
+          return {
+            text: `${prefix} (${hintMatches.join(', ')}) — does not match selected ${selectedAlgorithm} (${expectedLen} hex chars)`,
+            tone: 'warning',
+          };
+        }
         return {
-          text: `${prefix} (${matches.join(', ')}) — does not match selected ${selectedAlgorithm} (${expectedLen} hex chars)`,
-          tone: 'warning',
+          text: `${prefix} · Compatible with ${selectedAlgorithm}`,
+          tone: 'muted',
         };
       }
+
+      const matches = getProbableHashAlgorithms(parsed.hexHash);
+      if (selectAlgoEnabled && !isTextOnlyAlgorithm(selectedAlgorithm)) {
+        if (!(matches as readonly string[]).includes(selectedAlgorithm)) {
+          const expectedLen = getExpectedHexLength(selectedAlgorithm);
+          return {
+            text: `${prefix} (${matches.join(', ')}) — does not match selected ${selectedAlgorithm} (${expectedLen} hex chars)`,
+            tone: 'warning',
+          };
+        }
+      }
+
+      const countLabel =
+        matches.length === 1
+          ? matches[0]
+          : `${matches.length} algorithms (${matches.slice(0, 3).join(', ')}${matches.length > 3 ? ', ...' : ''})`;
 
       return {
         text: `${prefix} · Compatible with ${countLabel}`,
@@ -233,7 +376,7 @@ export function App() {
         tone: 'muted',
       };
     }
-  }, [expectedHashInput, selectAlgoEnabled, selectedAlgorithm]);
+  }, [expectedHashInput, inputMode, isHmacSelected, isKdfActive, selectAlgoEnabled, selectedAlgorithm]);
 
   const resetResultDisplay = useCallback(() => {
     setRawCalculatedHash('');
@@ -256,6 +399,12 @@ export function App() {
     setTextInlineHint(null);
   }, []);
 
+  const resetStaleResult = useCallback(() => {
+    if (!isHashing && (rawCalculatedHash || progressLabel !== 'Ready')) {
+      resetResultDisplay();
+    }
+  }, [isHashing, progressLabel, rawCalculatedHash, resetResultDisplay]);
+
   const terminateWorker = useCallback(() => {
     if (workerRef.current) {
       workerRef.current.terminate();
@@ -266,9 +415,14 @@ export function App() {
   const handleToggleInputMode = useCallback(() => {
     if (isHashing) return;
     textLoadIdRef.current += 1;
-    setInputMode((prev) => (prev === 'file' ? 'text' : 'file'));
+    const nextMode: InputMode = inputMode === 'file' ? 'text' : 'file';
+    setInputMode(nextMode);
+    // Password KDFs (Argon2id, bcrypt) are Text Mode only — safely revert when returning to File Mode
+    if (nextMode === 'file' && isTextOnlyAlgorithm(selectedAlgorithm)) {
+      setSelectedAlgorithm(lastFileModeAlgorithmRef.current);
+    }
     resetResultDisplay();
-  }, [isHashing, resetResultDisplay]);
+  }, [inputMode, isHashing, resetResultDisplay, selectedAlgorithm]);
 
   const handleFileChosen = useCallback(
     (file: File | null) => {
@@ -381,13 +535,15 @@ export function App() {
 
   const handleSavePreferences = useCallback(
     (next: PreferencesData) => {
+      const defaultAlgoChanged = next.defaultAlgorithm !== preferencesRef.current.defaultAlgorithm;
       setPreferences(next);
       savePreferences(next);
       loggerRef.current?.setEnabled(next.loggingEnabled);
 
-      // Mirror Java Hexy: if idle and no active input/hash, update active algorithm to new default
+      // Mirror Java Hexy: update active algorithm only when the default actually changed and workspace is idle/empty
       const hasInput = inputMode === 'file' ? Boolean(selectedFile) : textInput.length > 0;
-      if (!isHashing && !rawCalculatedHash && !hasInput) {
+      if (defaultAlgoChanged && !isHashing && !rawCalculatedHash && !hasInput) {
+        lastFileModeAlgorithmRef.current = next.defaultAlgorithm;
         setSelectedAlgorithm(next.defaultAlgorithm);
       }
     },
@@ -470,7 +626,7 @@ export function App() {
   }, [displayedCalculatedHash, lastCalculatedAlgo, lastCalculatedFileName]);
 
   const handleJobEvent = useCallback(
-    (msg: HashWorkerOutbound, fallbackAlgo: HashAlgorithm) => {
+    (msg: HashWorkerOutbound, fallbackAlgo: AnyHashAlgorithm) => {
       if (msg.jobId !== activeJobIdRef.current) {
         return;
       }
@@ -531,21 +687,17 @@ export function App() {
         setProgressPercent(100);
         setRawCalculatedHash(msg.displayHash);
         setLastCalculatedFileName(meta?.saveBaseName ?? null);
-        const resolvedAlgo = msg.matched ? msg.matchedAlgo : msg.lastAlgo;
-        setLastCalculatedAlgo(resolvedAlgo);
+        const resolvedAlgoLabel = msg.matched ? msg.matchedAlgo : msg.lastAlgo;
+        setLastCalculatedAlgo(resolvedAlgoLabel ?? null);
 
         const formattedHash = formatHashForDisplay(msg.displayHash, latestPrefs.uppercaseOutput);
 
-        if (meta?.expectedHex) {
+        if (meta?.expectedValue) {
           const formatNote = meta.fromBase64 ? ' (decoded from Base64)' : '';
           if (msg.matched && msg.matchedAlgo) {
             setProgressLabel(`Match (${msg.matchedAlgo})`);
             setProgressTone('match');
-            loggerRef.current?.verificationSucceeded(
-              meta.logLabel,
-              msg.matchedAlgo,
-              formattedHash
-            );
+            loggerRef.current?.verificationSucceeded(meta.logLabel, msg.matchedAlgo, formattedHash);
             if (latestPrefs.showResultDialogs) {
               setNotice({
                 variant: 'success',
@@ -560,14 +712,15 @@ export function App() {
             loggerRef.current?.verificationFailed(
               meta.logLabel,
               testedList,
-              formatHashForDisplay(meta.expectedHex, latestPrefs.uppercaseOutput),
+              formatHashForDisplay(meta.expectedValue, latestPrefs.uppercaseOutput),
               formattedHash
             );
             if (latestPrefs.showResultDialogs) {
+              const lastLabel = msg.lastAlgo ?? fallbackAlgo;
               const tested =
                 meta.algorithms.length > 1
                   ? `any of the matching algorithms (${testedList})`
-                  : `the calculated ${msg.lastAlgo} hash`;
+                  : `the calculated ${lastLabel} hash`;
               const mismatchTail =
                 meta.sourceType === 'text'
                   ? 'The text does not match the expected hash.'
@@ -594,9 +747,10 @@ export function App() {
     async (
       jobId: number,
       targetBlob: Blob,
-      algorithms: HashAlgorithm[],
+      algorithms: StandardOrHmacAlgorithm[],
       expectedHex: string | null,
-      fallbackAlgo: HashAlgorithm
+      fallbackAlgo: StandardOrHmacAlgorithm,
+      hmacKeyBytes?: Uint8Array | null
     ) => {
       const isCancelled = () => activeJobIdRef.current !== jobId;
       let formatErrorFn: ((err: unknown) => string) | null = null;
@@ -605,7 +759,7 @@ export function App() {
         formatErrorFn = engine.formatHashError;
         if (isCancelled()) return;
 
-        let lastAlgo: HashAlgorithm | null = null;
+        let lastAlgo: StandardOrHmacAlgorithm | null = null;
         let lastHash = '';
 
         for (const algo of algorithms) {
@@ -643,7 +797,8 @@ export function App() {
               }
             },
             engine.STREAM_CHUNK_SIZE,
-            true
+            true,
+            hmacKeyBytes
           );
 
           if (isCancelled() || hashResult === null) {
@@ -700,12 +855,225 @@ export function App() {
     [handleJobEvent]
   );
 
+  const runMainThreadKdfFallback = useCallback(
+    async (
+      jobId: number,
+      algorithm: TextOnlyAlgorithm,
+      text: string,
+      salt: string,
+      presetId: string,
+      expectedPhc: string | null
+    ) => {
+      const isCancelled = () => activeJobIdRef.current !== jobId;
+      try {
+        const kdf = await import('./utils/kdfEngine');
+        if (isCancelled()) return;
+
+        handleJobEvent(
+          {
+            type: 'progress',
+            jobId,
+            algorithm,
+            percent: 0,
+            bytesRead: 0,
+            totalBytes: 100,
+          },
+          algorithm
+        );
+
+        const runner = algorithm === 'ARGON2ID' ? kdf.runArgon2id : kdf.runBcrypt;
+        const result = await runner(
+          text,
+          { salt, presetId, expectedPhc },
+          isCancelled,
+          (percent) => {
+            if (!isCancelled()) {
+              handleJobEvent(
+                {
+                  type: 'progress',
+                  jobId,
+                  algorithm,
+                  percent,
+                  bytesRead: percent,
+                  totalBytes: 100,
+                },
+                algorithm
+              );
+            }
+          }
+        );
+
+        if (isCancelled() || result === null) {
+          return;
+        }
+
+        handleJobEvent(
+          {
+            type: 'done',
+            jobId,
+            matched: result.matched,
+            matchedAlgo: result.matched ? algorithm : null,
+            lastAlgo: algorithm,
+            displayHash: result.hash,
+          },
+          algorithm
+        );
+      } catch (err) {
+        if (isCancelled()) return;
+        const message = err instanceof Error && err.message ? err.message : 'KDF hashing failed.';
+        handleJobEvent({ type: 'error', jobId, message }, algorithm);
+      }
+    },
+    [handleJobEvent]
+  );
+
   const handleCalculateAndVerify = useCallback(() => {
     if (isHashing) return;
     setInlineHint(null);
     setTextInlineHint(null);
 
     try {
+      // Branch 1: Text-Mode-only Password KDFs (Argon2id & bcrypt)
+      if (inputMode === 'text' && selectAlgoEnabled && isTextOnlyAlgorithm(selectedAlgorithm)) {
+        const kdfAlgo: TextOnlyAlgorithm = selectedAlgorithm;
+        const trimmedExpected = cleanPhcInput(expectedHashInput);
+        const expectedPhc = trimmedExpected.length > 0 ? trimmedExpected : null;
+        const presetId = kdfAlgo === 'ARGON2ID' ? argon2PresetId : bcryptPresetId;
+        let resolvedSalt = kdfAlgo === 'ARGON2ID' ? argon2Salt : bcryptSalt;
+
+        if (expectedPhc) {
+          const detected = detectPhcAlgorithm(expectedPhc);
+          if (kdfAlgo === 'ARGON2ID') {
+            if (detected === 'BCRYPT') {
+              throw new Error(
+                'The entered hash is a bcrypt string, which is incompatible with ARGON2ID. Select BCRYPT to verify it.'
+              );
+            }
+            parseArgon2idPhc(expectedPhc);
+          } else {
+            if (detected === 'ARGON2ID' || detected === 'UNSUPPORTED_ARGON2') {
+              throw new Error(
+                'The entered hash is an Argon2 string, which is incompatible with BCRYPT. Select ARGON2ID to verify it.'
+              );
+            }
+            parseBcryptPhc(expectedPhc);
+          }
+        } else {
+          // Generation mode: auto-generate a cryptographically random salt if blank, otherwise validate user salt
+          if (resolvedSalt.length === 0) {
+            if (kdfAlgo === 'ARGON2ID') {
+              resolvedSalt = generateRandomArgon2Salt();
+              setArgon2Salt(resolvedSalt);
+            } else {
+              resolvedSalt = generateRandomBcryptSalt();
+              setBcryptSalt(resolvedSalt);
+            }
+          } else if (kdfAlgo === 'ARGON2ID') {
+            validateArgon2SaltInput(resolvedSalt);
+          } else {
+            normalizeBcryptSaltInput(resolvedSalt, getBcryptPreset(presetId).cost);
+          }
+        }
+
+        const utf8Bytes = encodeTextToUtf8Bytes(textInput);
+        const logLabel = loadedTextFileName
+          ? `${loadedTextFileName} (text)`
+          : `Text input (${formatFileSize(utf8Bytes.byteLength)} UTF-8)`;
+        const saveBaseName = loadedTextFileName ?? 'text';
+
+        terminateWorker();
+        const jobId = activeJobIdRef.current + 1;
+        activeJobIdRef.current = jobId;
+        silentCancelRef.current = false;
+
+        activeRunMetaRef.current = {
+          sourceType: 'text',
+          logLabel,
+          saveBaseName,
+          algorithms: [kdfAlgo],
+          expectedValue: expectedPhc,
+          fromBase64: false,
+          isKdf: true,
+        };
+
+        setRawCalculatedHash('');
+        setLastCalculatedFileName(null);
+        setLastCalculatedAlgo(null);
+        setIsHashing(true);
+        setProgressPercent(0);
+        setProgressTone('working');
+        setProgressLabel('0%');
+
+        if (typeof Worker === 'undefined') {
+          void runMainThreadKdfFallback(
+            jobId,
+            kdfAlgo,
+            textInput,
+            resolvedSalt,
+            presetId,
+            expectedPhc
+          );
+          return;
+        }
+
+        let worker: Worker;
+        try {
+          worker = new Worker(new URL('./workers/hash.worker.ts', import.meta.url), {
+            type: 'module',
+          });
+        } catch {
+          void runMainThreadKdfFallback(
+            jobId,
+            kdfAlgo,
+            textInput,
+            resolvedSalt,
+            presetId,
+            expectedPhc
+          );
+          return;
+        }
+
+        workerRef.current = worker;
+        let workerStarted = false;
+
+        worker.onmessage = (event: MessageEvent<HashWorkerOutbound>) => {
+          workerStarted = true;
+          handleJobEvent(event.data, kdfAlgo);
+        };
+
+        worker.onerror = (err) => {
+          if (jobId !== activeJobIdRef.current) return;
+          terminateWorker();
+          if (!workerStarted) {
+            err.preventDefault?.();
+            void runMainThreadKdfFallback(
+              jobId,
+              kdfAlgo,
+              textInput,
+              resolvedSalt,
+              presetId,
+              expectedPhc
+            );
+            return;
+          }
+          const message = err.message || 'Hashing worker encountered an error.';
+          handleJobEvent({ type: 'error', jobId, message }, kdfAlgo);
+        };
+
+        const startPayload: HashWorkerInbound = {
+          type: 'start-kdf',
+          jobId,
+          algorithm: kdfAlgo,
+          text: textInput,
+          salt: resolvedSalt,
+          presetId,
+          expectedPhc,
+        };
+        worker.postMessage(startPayload);
+        return;
+      }
+
+      // Branch 2: Standard File/Text Hashing & Keyed HMAC
       let targetBlob: Blob;
       let logLabel: string;
       let saveBaseName: string | null;
@@ -726,6 +1094,29 @@ export function App() {
         saveBaseName = loadedTextFileName ?? 'text';
       }
 
+      // Give clear, targeted errors if a PHC password string was pasted outside KDF selection
+      const detectedPhc = detectPhcAlgorithm(expectedHashInput);
+      if (detectedPhc !== null) {
+        if (inputMode === 'file') {
+          throw new Error(
+            'Argon2id and bcrypt hashes can only be verified in Text Mode (switch via Edit → Text Mode).'
+          );
+        }
+        if (!selectAlgoEnabled) {
+          throw new Error(
+            'Argon2id and bcrypt are excluded from Auto-Detect. Check "Select Hash Algorithm" and select ARGON2ID or BCRYPT.'
+          );
+        }
+        if (detectedPhc === 'UNSUPPORTED_ARGON2') {
+          throw new Error(
+            'Detected an Argon2i or Argon2d hash string. Hexy supports Argon2id ($argon2id$...).'
+          );
+        }
+        throw new Error(
+          `The entered hash is a ${detectedPhc === 'ARGON2ID' ? 'Argon2id' : 'bcrypt'} string, which is incompatible with ${selectedAlgorithm}. Select ${detectedPhc} to verify it.`
+        );
+      }
+
       const parsedExpected = parseExpectedHash(expectedHashInput);
 
       if (!parsedExpected && !selectAlgoEnabled) {
@@ -734,26 +1125,42 @@ export function App() {
         );
       }
 
-      let algorithms: HashAlgorithm[];
+      let hmacKeyBytes: Uint8Array | null = null;
+      let algorithms: StandardOrHmacAlgorithm[];
+      let currentAlgo: StandardOrHmacAlgorithm;
+
       if (selectAlgoEnabled) {
+        if (isTextOnlyAlgorithm(selectedAlgorithm)) {
+          throw new Error(
+            `${selectedAlgorithm} is only available in Text Mode (Edit → Text Mode).`
+          );
+        }
+        currentAlgo = selectedAlgorithm;
+        if (isHmacAlgorithm(currentAlgo)) {
+          if (secretKey.length === 0) {
+            throw new Error(`Please enter a Secret Key to compute ${currentAlgo}.`);
+          }
+          hmacKeyBytes = encodeTextToUtf8Bytes(secretKey);
+        }
         if (parsedExpected) {
-          const probable = getProbableHashAlgorithms(parsedExpected.hexHash);
-          if (!probable.includes(selectedAlgorithm)) {
+          const expectedLen = getExpectedHexLength(currentAlgo);
+          if (parsedExpected.hexHash.length !== expectedLen) {
             throw new Error(
               describeLengthMismatch(
                 parsedExpected.hexHash,
-                selectedAlgorithm,
+                currentAlgo,
                 parsedExpected.fromBase64
               )
             );
           }
         }
-        algorithms = [selectedAlgorithm];
+        algorithms = [currentAlgo];
       } else {
         algorithms = getProbableHashAlgorithms(parsedExpected!.hexHash);
         if (algorithms.length === 0) {
           throw new Error('No supported algorithm matches the entered hash length.');
         }
+        currentAlgo = algorithms[0];
       }
 
       // Prepare hashing run
@@ -764,15 +1171,15 @@ export function App() {
 
       const expectedHex = parsedExpected ? parsedExpected.hexHash : null;
       const fromBase64 = Boolean(parsedExpected?.fromBase64);
-      const currentAlgo = selectedAlgorithm;
 
       activeRunMetaRef.current = {
         sourceType: inputMode,
         logLabel,
         saveBaseName,
         algorithms,
-        expectedHex,
+        expectedValue: expectedHex,
         fromBase64,
+        isKdf: false,
       };
 
       setRawCalculatedHash('');
@@ -784,7 +1191,14 @@ export function App() {
       setProgressLabel(fromBase64 ? 'Base64 decoded -> 0%' : '0%');
 
       if (typeof Worker === 'undefined') {
-        void runMainThreadFallback(jobId, targetBlob, algorithms, expectedHex, currentAlgo);
+        void runMainThreadFallback(
+          jobId,
+          targetBlob,
+          algorithms,
+          expectedHex,
+          currentAlgo,
+          hmacKeyBytes
+        );
         return;
       }
 
@@ -794,7 +1208,14 @@ export function App() {
           type: 'module',
         });
       } catch {
-        void runMainThreadFallback(jobId, targetBlob, algorithms, expectedHex, currentAlgo);
+        void runMainThreadFallback(
+          jobId,
+          targetBlob,
+          algorithms,
+          expectedHex,
+          currentAlgo,
+          hmacKeyBytes
+        );
         return;
       }
 
@@ -812,7 +1233,14 @@ export function App() {
         if (!workerStarted) {
           // Module worker blocked or failed to initialize (e.g., strict CSP/older browser) -> fall back transparently
           err.preventDefault?.();
-          void runMainThreadFallback(jobId, targetBlob, algorithms, expectedHex, currentAlgo);
+          void runMainThreadFallback(
+            jobId,
+            targetBlob,
+            algorithms,
+            expectedHex,
+            currentAlgo,
+            hmacKeyBytes
+          );
           return;
         }
         const message = err.message || 'Hashing worker encountered an error.';
@@ -825,6 +1253,7 @@ export function App() {
         file: targetBlob,
         algorithms,
         expectedHex,
+        hmacKeyBytes,
       };
       worker.postMessage(startPayload);
     } catch (err) {
@@ -836,12 +1265,18 @@ export function App() {
       });
     }
   }, [
+    argon2PresetId,
+    argon2Salt,
+    bcryptPresetId,
+    bcryptSalt,
     expectedHashInput,
     handleJobEvent,
     inputMode,
     isHashing,
     loadedTextFileName,
     runMainThreadFallback,
+    runMainThreadKdfFallback,
+    secretKey,
     selectAlgoEnabled,
     selectedAlgorithm,
     selectedFile,
@@ -893,7 +1328,14 @@ export function App() {
     setTextInput('');
     setLoadedTextFileName(null);
     setExpectedHashInput('');
+    setSecretKey('');
+    setShowSecretKey(true);
+    setArgon2Salt('');
+    setArgon2PresetId(DEFAULT_ARGON2ID_PRESET_ID);
+    setBcryptSalt('');
+    setBcryptPresetId(DEFAULT_BCRYPT_PRESET_ID);
     setSelectAlgoEnabled(true);
+    lastFileModeAlgorithmRef.current = preferences.defaultAlgorithm;
     setSelectedAlgorithm(preferences.defaultAlgorithm);
     resetResultDisplay();
   }, [isHashing, preferences.defaultAlgorithm, resetResultDisplay, terminateWorker]);
@@ -1158,8 +1600,8 @@ export function App() {
             </h1>
             <p className="text-xs text-[var(--text-muted)]">
               {inputMode === 'text'
-                ? 'Private browser engine · 26 algorithms · UTF-8 text'
-                : 'Private browser engine · 26 algorithms · Streaming chunks'}
+                ? 'Private browser engine · 26 hashes + 10 HMAC-SHA · Argon2id & bcrypt'
+                : 'Private browser engine · 26 hashes + 10 HMAC-SHA · Streaming chunks'}
             </p>
           </div>
 
@@ -1256,9 +1698,7 @@ export function App() {
                         setTextInput(e.target.value);
                         setLoadedTextFileName(null);
                         setTextInlineHint(null);
-                        if (!isHashing && rawCalculatedHash) {
-                          resetResultDisplay();
-                        }
+                        resetStaleResult();
                       }}
                       placeholder={`Enter or paste text to hash as UTF-8, or load/drop a text file... (${shortcutLabel}+Enter to calculate)`}
                       className="h-24 min-h-[96px] w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] pl-3.5 pr-10 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/30 disabled:opacity-55 transition-colors block"
@@ -1271,7 +1711,7 @@ export function App() {
                           setTextInput('');
                           setLoadedTextFileName(null);
                           setTextInlineHint(null);
-                          if (rawCalculatedHash) resetResultDisplay();
+                          resetStaleResult();
                         }}
                         className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                       >
@@ -1343,11 +1783,15 @@ export function App() {
                     onChange={(e) => {
                       setExpectedHashInput(e.target.value);
                       setInlineHint(null);
-                      if (!isHashing && rawCalculatedHash) {
-                        resetResultDisplay();
-                      }
+                      resetStaleResult();
                     }}
-                    placeholder="Optional: paste hex or Base64 hash to verify..."
+                    placeholder={
+                      isKdfActive
+                        ? selectedAlgorithm === 'ARGON2ID'
+                          ? 'Optional: paste $argon2id$v=19$... PHC string to verify...'
+                          : 'Optional: paste $2a$, $2b$, or $2y$ bcrypt string to verify...'
+                        : 'Optional: paste hex or Base64 hash to verify...'
+                    }
                     className="h-11 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] pl-3.5 pr-9 font-mono text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/30 disabled:opacity-55 transition-colors"
                   />
                   {expectedHashInput && !isHashing && (
@@ -1357,7 +1801,7 @@ export function App() {
                       onClick={() => {
                         setExpectedHashInput('');
                         setInlineHint(null);
-                        if (rawCalculatedHash) resetResultDisplay();
+                        resetStaleResult();
                       }}
                       className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                     >
@@ -1406,7 +1850,8 @@ export function App() {
                     checked={selectAlgoEnabled}
                     disabled={isHashing}
                     onChange={(e) => {
-                      setSelectAlgoEnabled(e.target.checked);
+                      const nextChecked = e.target.checked;
+                      setSelectAlgoEnabled(nextChecked);
                       if (!isHashing) {
                         resetResultDisplay();
                       }
@@ -1417,24 +1862,46 @@ export function App() {
                 </label>
 
                 <div className="flex items-center gap-2.5 flex-1 min-w-0">
-                  <div className="relative flex-1 sm:max-w-[220px]">
+                  <div className="relative flex-1 sm:max-w-[235px]">
                     <select
                       aria-label="Hash algorithm"
                       value={selectedAlgorithm}
                       disabled={isHashing || !selectAlgoEnabled}
                       onChange={(e) => {
-                        setSelectedAlgorithm(e.target.value as HashAlgorithm);
+                        const nextAlgo = e.target.value as AnyHashAlgorithm;
+                        if (!isTextOnlyAlgorithm(nextAlgo)) {
+                          lastFileModeAlgorithmRef.current = nextAlgo;
+                        }
+                        setSelectedAlgorithm(nextAlgo);
                         if (!isHashing) {
                           resetResultDisplay();
                         }
                       }}
                       className="h-10 w-full appearance-none rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] pl-3 pr-9 font-mono text-sm text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer transition-colors"
                     >
-                      {SUPPORTED_ALGORITHMS.map((algo) => (
-                        <option key={algo} value={algo}>
-                          {algo}
-                        </option>
-                      ))}
+                      <optgroup label="Hash & Checksum Algorithms">
+                        {SUPPORTED_ALGORITHMS.map((algo) => (
+                          <option key={algo} value={algo}>
+                            {algo}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="HMAC-SHA (Keyed Hashing)">
+                        {HMAC_ALGORITHMS.map((algo) => (
+                          <option key={algo} value={algo}>
+                            {algo}
+                          </option>
+                        ))}
+                      </optgroup>
+                      {inputMode === 'text' && (
+                        <optgroup label="Password Hashing (Text Mode Only)">
+                          {TEXT_ONLY_ALGORITHMS.map((algo) => (
+                            <option key={algo} value={algo}>
+                              {algo}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
                     </select>
                     <ChevronDown
                       className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--text-muted)]"
@@ -1443,9 +1910,13 @@ export function App() {
                   </div>
 
                   <span className="text-xs font-mono text-[var(--text-muted)] whitespace-nowrap shrink-0 tabular-nums">
-                    {selectAlgoEnabled
-                      ? `${getExpectedHexLength(selectedAlgorithm) * 4}-bit`
-                      : 'Auto-detect'}
+                    {!selectAlgoEnabled
+                      ? 'Auto-detect'
+                      : isKdfActive
+                        ? 'Password KDF'
+                        : isHmacSelected
+                          ? `Keyed · ${getExpectedHexLength(selectedAlgorithm) * 4}-bit`
+                          : `${getExpectedHexLength(selectedAlgorithm) * 4}-bit`}
                   </span>
                 </div>
               </div>
@@ -1482,6 +1953,119 @@ export function App() {
                 </div>
               </div>
             </div>
+
+            {/* Row 3b: Dynamic HMAC Secret Key (shown ONLY when an HMAC-SHA algorithm is selected) */}
+            {isHmacSelected && (
+              <div className="pt-4 border-t border-[var(--border-subtle)]/70 space-y-1.5">
+                <div className="grid grid-cols-1 sm:grid-cols-[132px_1fr_auto] items-center gap-2.5 sm:gap-3">
+                  <label
+                    htmlFor="hmac-secret-input"
+                    className="text-sm font-medium text-[var(--text-secondary)]"
+                  >
+                    Secret Key
+                  </label>
+
+                  <div className="relative min-w-0">
+                    <input
+                      id="hmac-secret-input"
+                      type={showSecretKey ? 'text' : 'password'}
+                      spellCheck={false}
+                      autoComplete="off"
+                      disabled={isHashing}
+                      value={secretKey}
+                      onChange={(e) => {
+                        setSecretKey(e.target.value);
+                        resetStaleResult();
+                      }}
+                      placeholder={`Enter secret key for ${selectedAlgorithm} (UTF-8)...`}
+                      className="h-11 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] pl-3.5 pr-9 font-mono text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/30 disabled:opacity-55 transition-colors"
+                    />
+                    {secretKey && !isHashing && (
+                      <button
+                        type="button"
+                        aria-label="Clear secret key"
+                        onClick={() => {
+                          setSecretKey('');
+                          resetStaleResult();
+                        }}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isHashing}
+                    onClick={() => setShowSecretKey((prev) => !prev)}
+                    aria-pressed={!showSecretKey}
+                    title={showSecretKey ? 'Mask secret key input' : 'Show secret key input'}
+                    className="inline-flex h-11 sm:w-40 items-center justify-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-4 text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                  >
+                    {showSecretKey ? (
+                      <>
+                        <EyeOff
+                          className="h-4 w-4 text-[var(--text-secondary)]"
+                          aria-hidden="true"
+                        />
+                        Hide Key
+                      </>
+                    ) : (
+                      <>
+                        <Eye
+                          className="h-4 w-4 text-[var(--text-secondary)]"
+                          aria-hidden="true"
+                        />
+                        Show Key
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <div className="sm:pl-[144px] text-xs text-[var(--text-muted)]">
+                  {secretKey.length > 0
+                    ? `${selectedAlgorithm} · ${formatFileSize(secretKeyBytesLength)} UTF-8 key · Never logged`
+                    : `Required for ${selectedAlgorithm} · Encoded as UTF-8 · Never written to logs`}
+                </div>
+              </div>
+            )}
+
+            {/* Row 3c: Dynamic Password KDF Controls (Text Mode Only when Argon2id or bcrypt is selected) */}
+            {isKdfActive && isTextOnlyAlgorithm(selectedAlgorithm) && (
+              <KdfOptionsPanel
+                algorithm={selectedAlgorithm}
+                salt={selectedAlgorithm === 'ARGON2ID' ? argon2Salt : bcryptSalt}
+                presetId={selectedAlgorithm === 'ARGON2ID' ? argon2PresetId : bcryptPresetId}
+                disabled={isHashing}
+                isVerifyingExpected={cleanPhcInput(expectedHashInput).length > 0}
+                bcryptTruncates={bcryptTruncates}
+                onSaltChange={(next) => {
+                  if (selectedAlgorithm === 'ARGON2ID') {
+                    setArgon2Salt(next);
+                  } else {
+                    setBcryptSalt(next);
+                  }
+                  resetStaleResult();
+                }}
+                onGenerateRandomSalt={() => {
+                  if (selectedAlgorithm === 'ARGON2ID') {
+                    setArgon2Salt(generateRandomArgon2Salt());
+                  } else {
+                    setBcryptSalt(generateRandomBcryptSalt());
+                  }
+                  resetStaleResult();
+                }}
+                onPresetChange={(nextPresetId) => {
+                  if (selectedAlgorithm === 'ARGON2ID') {
+                    setArgon2PresetId(nextPresetId);
+                  } else {
+                    setBcryptPresetId(nextPresetId);
+                  }
+                  resetStaleResult();
+                }}
+              />
+            )}
 
             {/* Row 4: Action buttons */}
             <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_auto] gap-2.5 sm:gap-3 pt-1">

@@ -13,11 +13,16 @@ interface ModalProps {
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-const modalStack: string[] = [];
+interface ModalStackEntry {
+  id: string;
+  el: HTMLDivElement | null;
+}
+
+const modalStack: ModalStackEntry[] = [];
 let previousBodyOverflow: string | null = null;
 
 function isTopModal(id: string): boolean {
-  return modalStack.length > 0 && modalStack[modalStack.length - 1] === id;
+  return modalStack.length > 0 && modalStack[modalStack.length - 1].id === id;
 }
 
 export function Modal({
@@ -42,7 +47,7 @@ export function Modal({
       previousBodyOverflow = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
     }
-    modalStack.push(modalId);
+    modalStack.push({ id: modalId, el: panelRef.current });
     panelRef.current?.focus();
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -87,7 +92,7 @@ export function Modal({
     window.addEventListener('keydown', handleKeyDown, true);
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true);
-      const idx = modalStack.lastIndexOf(modalId);
+      const idx = modalStack.findIndex((entry) => entry.id === modalId);
       if (idx !== -1) {
         modalStack.splice(idx, 1);
       }
@@ -97,6 +102,12 @@ export function Modal({
       }
       if (prevFocused && prevFocused.isConnected) {
         prevFocused.focus();
+      }
+      if (
+        modalStack.length > 0 &&
+        (!prevFocused || document.activeElement !== prevFocused)
+      ) {
+        modalStack[modalStack.length - 1].el?.focus();
       }
     };
   }, [open, modalId]);

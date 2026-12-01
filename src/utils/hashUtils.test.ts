@@ -1,14 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  HMAC_ALGORITHMS,
   SUPPORTED_ALGORITHMS,
   decodeBase64,
   describeLengthMismatch,
   formatFileSize,
+  formatHashForDisplay,
   getExpectedHexLength,
+  getHmacBaseAlgorithm,
   getProbableHashAlgorithms,
+  getProbableHmacAlgorithms,
   isBase64,
   isHex,
+  isHmacAlgorithm,
+  isTextOnlyAlgorithm,
   isValidHexKey,
   parseExpectedHash,
   suggestSaveFileName,
@@ -132,3 +138,58 @@ test('suggestSaveFileName and formatFileSize format cleanly', () => {
   assert.equal(formatFileSize(512), '512 B');
   assert.equal(formatFileSize(1536), '1.50 KB');
 });
+
+test('Explicit HMAC-SHA algorithms and Text-only KDFs are excluded from unkeyed Auto-Detect and PHC strings keep exact case', () => {
+  for (const hexLen of [8, 32, 40, 56, 64, 96, 128]) {
+    const probable = getProbableHashAlgorithms('0'.repeat(hexLen)) as string[];
+    assert.equal(probable.includes('ARGON2ID'), false);
+    assert.equal(probable.includes('BCRYPT'), false);
+    for (const hmacAlgo of HMAC_ALGORITHMS) {
+      assert.equal(probable.includes(hmacAlgo), false);
+    }
+  }
+  assert.equal((SUPPORTED_ALGORITHMS as readonly string[]).includes('ARGON2ID'), false);
+  assert.equal((SUPPORTED_ALGORITHMS as readonly string[]).includes('BCRYPT'), false);
+  assert.equal(HMAC_ALGORITHMS.length, 10);
+
+  for (const hmacAlgo of HMAC_ALGORITHMS) {
+    assert.equal(isHmacAlgorithm(hmacAlgo), true);
+    assert.equal((SUPPORTED_ALGORITHMS as readonly string[]).includes(hmacAlgo), false);
+    const base = getHmacBaseAlgorithm(hmacAlgo);
+    assert.ok(base, `Expected base algorithm for ${hmacAlgo}`);
+    assert.equal(getExpectedHexLength(hmacAlgo), getExpectedHexLength(base));
+    const probableHmac = getProbableHmacAlgorithms('0'.repeat(getExpectedHexLength(hmacAlgo)));
+    assert.ok(probableHmac.includes(hmacAlgo));
+  }
+
+  assert.equal(isHmacAlgorithm('SHA-256'), false);
+  assert.equal(isHmacAlgorithm('CRC32'), false);
+  assert.equal(isHmacAlgorithm('ARGON2ID'), false);
+  assert.equal(getExpectedHexLength('HMAC-CRC32'), -1);
+
+  assert.equal(isTextOnlyAlgorithm('ARGON2ID'), true);
+  assert.equal(isTextOnlyAlgorithm('BCRYPT'), true);
+  assert.equal(isTextOnlyAlgorithm('SHA-256'), false);
+
+  assert.deepEqual(getProbableHmacAlgorithms('0'.repeat(8)), []);
+  assert.deepEqual(getProbableHmacAlgorithms('0'.repeat(40)), ['HMAC-SHA-1']);
+  assert.deepEqual(getProbableHmacAlgorithms('0'.repeat(64)), [
+    'HMAC-SHA-256',
+    'HMAC-SHA3-256',
+    'HMAC-SHA-512/256',
+  ]);
+
+  const hmacMismatch = describeLengthMismatch('da39a3ee5e6b4b0d3255bfef95601890afd80709', 'HMAC-SHA-256');
+  assert.ok(hmacMismatch.includes('HMAC-SHA-1'));
+  assert.ok(hmacMismatch.includes('HMAC-SHA-256'));
+  assert.ok(hmacMismatch.includes('64 hex characters'));
+
+  // PHC strings MUST NEVER be uppercased even when uppercaseOutput preference is enabled
+  const argonPhc = '$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQxMjM0NTY3OA$AbCdEfGhIjKlMnOpQrStUvWxYz';
+  const bcryptPhc = '$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
+  assert.equal(formatHashForDisplay(argonPhc, true), argonPhc);
+  assert.equal(formatHashForDisplay(bcryptPhc, true), bcryptPhc);
+  assert.equal(formatHashForDisplay('abcdef12', true), 'ABCDEF12');
+  assert.equal(formatHashForDisplay('ABCDEF12', false), 'abcdef12');
+});
+

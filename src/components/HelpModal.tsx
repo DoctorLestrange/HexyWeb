@@ -1,5 +1,9 @@
 import { useState } from 'react';
-import { ALGORITHM_INFO_LIST } from '../utils/hashUtils';
+import {
+  ALGORITHM_INFO_LIST,
+  HMAC_ALGORITHM_INFO_LIST,
+  TEXT_ONLY_ALGORITHM_INFO_LIST,
+} from '../utils/hashUtils';
 import { Modal } from './Modal';
 
 interface HelpModalProps {
@@ -10,6 +14,10 @@ interface HelpModalProps {
 
 export function HelpModal({ open, shortcutLabel, onClose }: HelpModalProps) {
   const [activeTab, setActiveTab] = useState<'guide' | 'algorithms'>('guide');
+  const totalAlgorithms =
+    ALGORITHM_INFO_LIST.length +
+    HMAC_ALGORITHM_INFO_LIST.length +
+    TEXT_ONLY_ALGORITHM_INFO_LIST.length;
 
   return (
     <Modal
@@ -57,7 +65,7 @@ export function HelpModal({ open, shortcutLabel, onClose }: HelpModalProps) {
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
-            Supported Algorithms (26)
+            Supported Algorithms ({totalAlgorithms})
           </button>
         </div>
 
@@ -79,31 +87,45 @@ export function HelpModal({ open, shortcutLabel, onClose }: HelpModalProps) {
               </div>
 
               <div>
-                <h3 className="font-semibold text-[var(--text-primary)]">2. Calculate a Hash</h3>
+                <h3 className="font-semibold text-[var(--text-primary)]">
+                  2. Calculate &amp; Verify Standard or HMAC-SHA Hashes
+                </h3>
                 <p className="mt-0.5">
-                  Leave <strong className="text-[var(--text-primary)]">Expected Hash</strong> empty,
-                  pick an algorithm, and click{' '}
+                  Pick any standard hash or an{' '}
+                  <strong className="text-[var(--text-primary)]">HMAC-SHA</strong> algorithm (such
+                  as <strong className="text-[var(--text-primary)]">HMAC-SHA-256</strong> or{' '}
+                  <strong className="text-[var(--text-primary)]">HMAC-SHA-512</strong>) and click{' '}
                   <strong className="text-[var(--text-primary)]">Calculate &amp; Verify Hash</strong>{' '}
-                  (or press <strong className="text-[var(--text-primary)]">Enter</strong>). Use{' '}
-                  <strong className="text-[var(--text-primary)]">Copy</strong> or{' '}
-                  <strong className="text-[var(--text-primary)]">File → Save Hash...</strong> to
-                  copy or save the result.
+                  (or press <strong className="text-[var(--text-primary)]">Enter</strong>). The{' '}
+                  <strong className="text-[var(--text-primary)]">Secret Key</strong> field appears
+                  automatically only when an HMAC-SHA algorithm is selected, and keys are never
+                  written to activity logs. Expected Hash accepts lowercase/uppercase hex,
+                  space-separated hex,{' '}
+                  <code className="px-1 py-0.5 rounded bg-[var(--bg-inset)] text-xs text-[var(--text-primary)]">
+                    0x
+                  </code>{' '}
+                  prefix, colon-separated byte hex, and standard or URL-safe Base64 digests.
                 </p>
               </div>
 
               <div>
                 <h3 className="font-semibold text-[var(--text-primary)]">
-                  3. Verify File Integrity
+                  3. Argon2id &amp; bcrypt (Text Mode Only)
                 </h3>
                 <p className="mt-0.5">
-                  Paste the expected hash into{' '}
-                  <strong className="text-[var(--text-primary)]">Expected Hash</strong>. Hexy
-                  accepts lowercase/uppercase hex, space-separated hex,{' '}
+                  In <strong className="text-[var(--text-primary)]">Edit → Text Mode</strong>, you
+                  can select <strong className="text-[var(--text-primary)]">ARGON2ID</strong> or{' '}
+                  <strong className="text-[var(--text-primary)]">BCRYPT</strong> with a custom or
+                  randomly generated salt and OWASP cost/memory presets. Paste a standard{' '}
                   <code className="px-1 py-0.5 rounded bg-[var(--bg-inset)] text-xs text-[var(--text-primary)]">
-                    0x
+                    $argon2id$...
                   </code>{' '}
-                  prefix, colon-separated byte hex, and standard or URL-safe Base64 digests (raw
-                  bytes or ASCII hex).
+                  or{' '}
+                  <code className="px-1 py-0.5 rounded bg-[var(--bg-inset)] text-xs text-[var(--text-primary)]">
+                    $2a$ / $2b$ / $2y$
+                  </code>{' '}
+                  string into <strong className="text-[var(--text-primary)]">Expected Hash</strong>{' '}
+                  to verify against its embedded salt and parameters.
                 </p>
               </div>
 
@@ -113,8 +135,9 @@ export function HelpModal({ open, shortcutLabel, onClose }: HelpModalProps) {
                 </h3>
                 <p className="mt-0.5">
                   Uncheck <strong className="text-[var(--text-primary)]">Select Hash Algorithm</strong>{' '}
-                  and provide an expected hash to automatically test all algorithms matching its
-                  digest length.
+                  and provide an expected hex or Base64 hash to automatically test all standard
+                  unkeyed algorithms matching its digest length. Keyed HMAC-SHA algorithms and
+                  password KDFs (Argon2id, bcrypt) are excluded from length-based Auto-Detect.
                 </p>
               </div>
 
@@ -160,36 +183,115 @@ export function HelpModal({ open, shortcutLabel, onClose }: HelpModalProps) {
             </div>
           </div>
         ) : (
-          <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)]">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)]">
-                  <th className="px-3.5 py-2.5 font-semibold">Algorithm</th>
-                  <th className="px-3.5 py-2.5 font-semibold">Family</th>
-                  <th className="px-3.5 py-2.5 font-semibold text-right">Digest Size</th>
-                  <th className="px-3.5 py-2.5 font-semibold text-right">Hex Length</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-subtle)]">
-                {ALGORITHM_INFO_LIST.map((info) => (
-                  <tr
-                    key={info.name}
-                    className="hover:bg-[var(--bg-hover)]/60 transition-colors"
-                  >
-                    <td className="px-3.5 py-2 font-mono font-medium text-[var(--text-primary)]">
-                      {info.name}
-                    </td>
-                    <td className="px-3.5 py-2 text-[var(--text-secondary)]">{info.family}</td>
-                    <td className="px-3.5 py-2 font-mono text-right text-[var(--text-secondary)] tabular-nums">
-                      {info.bits}-bit
-                    </td>
-                    <td className="px-3.5 py-2 font-mono text-right text-[var(--text-secondary)] tabular-nums">
-                      {info.hexLength} chars
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Hash &amp; Checksum Algorithms ({ALGORITHM_INFO_LIST.length})
+              </h3>
+              <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)]">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)]">
+                      <th className="px-3.5 py-2.5 font-semibold">Algorithm</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Family</th>
+                      <th className="px-3.5 py-2.5 font-semibold text-right">Digest Size</th>
+                      <th className="px-3.5 py-2.5 font-semibold text-right">Hex Length</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {ALGORITHM_INFO_LIST.map((info) => (
+                      <tr
+                        key={info.name}
+                        className="hover:bg-[var(--bg-hover)]/60 transition-colors"
+                      >
+                        <td className="px-3.5 py-2 font-mono font-medium text-[var(--text-primary)]">
+                          {info.name}
+                        </td>
+                        <td className="px-3.5 py-2 text-[var(--text-secondary)]">{info.family}</td>
+                        <td className="px-3.5 py-2 font-mono text-right text-[var(--text-secondary)] tabular-nums">
+                          {info.bits}-bit
+                        </td>
+                        <td className="px-3.5 py-2 font-mono text-right text-[var(--text-secondary)] tabular-nums">
+                          {info.hexLength} chars
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                HMAC-SHA Keyed Hashing ({HMAC_ALGORITHM_INFO_LIST.length} · File &amp; Text Mode)
+              </h3>
+              <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)]">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)]">
+                      <th className="px-3.5 py-2.5 font-semibold">Algorithm</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Family</th>
+                      <th className="px-3.5 py-2.5 font-semibold text-right">Digest Size</th>
+                      <th className="px-3.5 py-2.5 font-semibold text-right">Hex Length</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {HMAC_ALGORITHM_INFO_LIST.map((info) => (
+                      <tr
+                        key={info.name}
+                        className="hover:bg-[var(--bg-hover)]/60 transition-colors"
+                      >
+                        <td className="px-3.5 py-2 font-mono font-medium text-[var(--text-primary)]">
+                          {info.name}
+                        </td>
+                        <td className="px-3.5 py-2 text-[var(--text-secondary)]">{info.family}</td>
+                        <td className="px-3.5 py-2 font-mono text-right text-[var(--text-secondary)] tabular-nums">
+                          {info.bits}-bit
+                        </td>
+                        <td className="px-3.5 py-2 font-mono text-right text-[var(--text-secondary)] tabular-nums">
+                          {info.hexLength} chars
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Password Hashing (Text Mode Only · {TEXT_ONLY_ALGORITHM_INFO_LIST.length})
+              </h3>
+              <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)]">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)]">
+                      <th className="px-3.5 py-2.5 font-semibold">Algorithm</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Family</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Format</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {TEXT_ONLY_ALGORITHM_INFO_LIST.map((info) => (
+                      <tr
+                        key={info.name}
+                        className="hover:bg-[var(--bg-hover)]/60 transition-colors"
+                      >
+                        <td className="px-3.5 py-2 font-mono font-medium text-[var(--text-primary)]">
+                          {info.name}
+                        </td>
+                        <td className="px-3.5 py-2 text-[var(--text-secondary)]">{info.family}</td>
+                        <td className="px-3.5 py-2 font-mono text-[var(--text-secondary)]">
+                          {info.format}
+                        </td>
+                        <td className="px-3.5 py-2 text-[var(--text-secondary)]">{info.notes}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
         )}
       </div>

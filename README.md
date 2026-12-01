@@ -1,7 +1,7 @@
 <div align="center">
   <img src="public/icon.png" alt="Hexy Logo" width="84" height="84" />
   <h1>Hexy</h1>
-  <p><strong>A fast, lightweight, privacy-first web utility for file hashing and integrity verification.</strong></p>
+  <p><strong>A fast, lightweight, privacy-first web utility for file &amp; text hashing and integrity verification.</strong></p>
 
   <p>
     <a href="https://doctorlestrange.github.io/HexyWeb/">
@@ -28,7 +28,7 @@
 
 ## Overview
 
-**Hexy** computes cryptographic digests and checksums for files of any size directly inside your browser and verifies them against expected values in either **hexadecimal** or **Base64** format.
+**Hexy** computes cryptographic digests, keyed HMAC-SHA signatures, checksums, and password KDF hashes directly inside your browser and verifies them against expected values in **hexadecimal**, **Base64**, or **PHC** (`$argon2id$...` / `$2a$` / `$2b$` / `$2y$`) format.
 
 Every computation runs **100% locally** using streaming 512 KB file slices inside a dedicated Web Worker (with an automatic chunked fallback if Web Workers are restricted). Files, hashes, preferences, and activity logs **never leave your device** — zero uploads, zero external APIs, and zero telemetry.
 
@@ -45,8 +45,10 @@ Every computation runs **100% locally** using streaming 512 KB file slices insid
 ## Key Features
 
 - **26 Hash & Checksum Algorithms** — Complete coverage across SHA-2, SHA-3 & XOF, BLAKE2, BLAKE3, NIST lightweight ASCON-HASH256, legacy/ecosystem hashes, and 32-bit checksums, bit-exact with standard NIST/RFC/Bouncy Castle test vectors.
-- **Auto-Detect Mode** — Uncheck **Select Hash Algorithm** and enter an expected hash to automatically test every supported algorithm matching that digest length.
-- **Flexible Hash Parsing** — Accepts lowercase or uppercase hex, space-separated hex, `0x`-prefixed hex, colon-separated byte hex (`AA:BB:...`), invisible BOM/zero-width cleanup, and standard or URL-safe Base64 (both raw digest bytes and Base64-encoded ASCII hex).
+- **10 HMAC-SHA Keyed Hashing Algorithms (Files & Text)** — Select `HMAC-SHA-1`, `HMAC-SHA-224`, `HMAC-SHA-256`, `HMAC-SHA-384`, `HMAC-SHA-512`, `HMAC-SHA-512/256`, or `HMAC-SHA3-224/256/384/512` to compute or verify RFC 2104 HMAC signatures for API payloads, JWTs, webhooks, or streamed files. The **Secret Key** field appears dynamically only when an HMAC algorithm is selected and is never written to logs.
+- **Argon2id & bcrypt Password Hashing (Text Mode Only)** — In **Edit → Text Mode**, generate and verify RFC 9106 `$argon2id$v=19$...` and OpenBSD `$2a$` / `$2b$` / `$2y$` hashes with cryptographically random salts and OWASP memory/cost presets, automatically hidden in File Mode and excluded from length-based Auto-Detect.
+- **Auto-Detect Mode** — Uncheck **Select Hash Algorithm** and enter an expected hash to automatically test every standard unkeyed algorithm matching that digest length.
+- **Flexible Hash Parsing** — Accepts lowercase or uppercase hex, space-separated hex, `0x`-prefixed hex, colon-separated byte hex (`AA:BB:...`), invisible BOM/zero-width cleanup, standard or URL-safe Base64 (raw digest bytes or ASCII hex), plus PHC `$argon2id$...` and `$2a$` / `$2b$` / `$2y$` strings in Text Mode.
 - **Non-Blocking Streaming & Instant Cancellation** — Reads files in bounded 512 KB slices inside a Web Worker with live percentage progress and instant cancellation, even on multi-gigabyte files.
 - **Text Mode** — Toggle **Edit → Text Mode** to type, paste, or load a UTF-8 text file and calculate or verify the digest of bare text directly (including empty strings, with automatic binary/size guards and line-ending notices).
 - **Privacy-First Local Storage** — Preferences (default theme, default algorithm, uppercase output, verification popups, activity logging) and persistent rotating logs stay strictly in browser `localStorage`.
@@ -55,7 +57,7 @@ Every computation runs **100% locally** using streaming 512 KB file slices insid
 
 ---
 
-## Supported Algorithms (26)
+## Supported Algorithms (26 Hashes + 10 HMAC-SHA + 2 Text-Only KDFs)
 
 | Family | Algorithms | Digest Size | Hex Length |
 | :--- | :--- | :---: | :---: |
@@ -66,6 +68,8 @@ Every computation runs **100% locally** using streaming 512 KB file slices insid
 | **Ecosystem** | `RIPEMD160`, `WHIRLPOOL`, `SM3` | 160 – 512 bit | 40 – 128 chars |
 | **Legacy** | `MD5`, `SHA-1` | 128 – 160 bit | 32 – 40 chars |
 | **Checksum** | `CRC32`, `CRC32C`, `ADLER32` | 32 bit | 8 chars |
+| **HMAC-SHA (Files & Text)** | `HMAC-SHA-1`, `HMAC-SHA-224`, `HMAC-SHA-256`, `HMAC-SHA-384`, `HMAC-SHA-512`, `HMAC-SHA-512/256`, `HMAC-SHA3-224`, `HMAC-SHA3-256`, `HMAC-SHA3-384`, `HMAC-SHA3-512` | 160 – 512 bit | 40 – 128 chars |
+| **Password KDF (Text Mode Only)** | `ARGON2ID` (`$argon2id$v=19$...`), `BCRYPT` (`$2b$` / `$2a$` / `$2y$`) | PHC string | Variable / 60 chars |
 
 ---
 
@@ -127,7 +131,7 @@ npm install
 | :--- | :--- |
 | `npm run dev` | Starts the Vite development server at `http://localhost:3000` |
 | `npm run lint` | Runs strict TypeScript type-checking (`tsc --noEmit`) |
-| `npm test` | Runs the `node:test` verification suite across all 26 algorithms, parsers, preferences, and logs |
+| `npm test` | Runs the `node:test` verification suite across all 26 hashes, 10 HMAC-SHA variants, Argon2id/bcrypt, parsers, Text Mode, preferences, and logs |
 | `npm run build` | Builds the optimized static production bundle into `dist/` |
 | `npm run preview` | Previews the production bundle locally |
 
